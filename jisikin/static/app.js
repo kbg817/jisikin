@@ -1,17 +1,27 @@
 "use strict";
 
+// 답변·댓글 센터 — 왼쪽은 글 목록, 오른쪽은 고른 글의 작업 칸 (휴대폰은 작업 칸이 화면 전체로 열림)
+
 const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
 const STORE_KEY = "jisikin.filters";
 
 const state = {
-  view: "feed", // feed: 새 질문 / exposure: 상위노출 글 (둘 다 지식iN) / youtube · threads: 유튜브·쓰레드
-  kinView: "feed", // 지식iN 탭에서 마지막으로 본 화면
+  view: "feed", // feed: 새 질문 / exposure: 상위노출 글 / cafe · youtube · threads / results: 작업 결과
+  kinView: "feed",
   product: "", category: "", status: "todo", sort: "priority",
-  unanswered: false, low: false, q: "", expUnanswered: false, expMode: "keyword",
+  unanswered: false, low: false, q: "", expUnanswered: true, expMode: "keyword",
   sStatus: "todo", sSort: "priority", ytSort: "views", ytKind: "", sLow: false, sQ: "",
   rPlatform: "", rState: "", rBy: "",
 };
-let resultItems = null;
+const VIEWS = {
+  feed: "지식iN 새 질문",
+  exposure: "지식iN 상위노출 글",
+  cafe: "카페 글",
+  youtube: "유튜브 영상",
+  threads: "쓰레드 글",
+  results: "작업 결과",
+};
 const PLATFORM_NAMES = { youtube: "유튜브", threads: "쓰레드", cafe: "네이버 카페" };
 // 유튜브는 조회수 많은 순(= 사람들이 많이 보는 영상)이 기본
 const SORT_OPTIONS = {
@@ -19,19 +29,32 @@ const SORT_OPTIONS = {
   threads: [["priority", "추천순"], ["latest", "최신순"]],
   cafe: [["latest", "최신순"], ["priority", "추천순"]],
 };
+const RUN_LABEL = {
+  collect: "새 질문 찾는 중", exposure: "상위노출 확인 중", social: "유튜브·쓰레드 찾는 중",
+  cafe: "카페 글 찾는 중", keywords: "검색어 만드는 중", track: "작업 결과 확인 중",
+};
 const isSocial = () => state.view === "youtube" || state.view === "threads" || state.view === "cafe";
-const groupOf = (view) => (view === "feed" || view === "exposure" ? "kin" : view);
 const sortKey = () => (state.view === "youtube" ? "ytSort" : "sSort");
+const WIDE = window.matchMedia("(min-width: 1280px)");
+const isWide = () => WIDE.matches;
 
-// 카드 종류별 API 주소 (지식iN 질문 / 유튜브·쓰레드 글)
+let meta = null;
+let exposureGroups = null;
+let resultItems = null;
+let resultLimit = 200;
+let wasRunning = false;
+let listTimer = null;
+let items = []; // 지금 목록의 글 (id · kind 를 붙여 둠)
+let selectedId = null;
+
+// 카드 종류별 API 주소 (지식iN 질문 / 유튜브·쓰레드·카페 글)
 function itemPath(card, suffix) {
   const base = card.dataset.kind === "social" ? "/api/social/" : "/api/questions/";
   return base + encodeURIComponent(card.dataset.id) + suffix;
 }
-let meta = null;
-let exposureGroups = null;
-let wasRunning = false;
-let listTimer = null;
+const itemById = (id) => items.find((i) => i.id === id);
+const isTodo = (q) => !!q && (q.status === "new" || q.status === "opened");
+const myName = () => (meta?.auth ? meta.user.username : "");
 
 // ---------------------------------------------------------------- 유틸
 function loadFilters() {
@@ -67,12 +90,13 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function highlight(text, terms) {
-  let html = esc(text);
+// 찾은 키워드는 노란 칠 대신 굵게
+function emph(text, terms) {
+  const html = esc(text);
   const list = [...new Set((terms || []).filter((t) => t && t.length >= 1))].sort((a, b) => b.length - a.length);
   if (!list.length) return html;
   const pattern = list.map((t) => esc(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return html.replace(new RegExp(pattern, "g"), (m) => `<mark>${m}</mark>`);
+  return html.replace(new RegExp(pattern, "g"), (m) => `<b>${m}</b>`);
 }
 
 function relTime(iso) {
@@ -85,8 +109,20 @@ function relTime(iso) {
   if (sec < 86400 * 7) return `${Math.floor(sec / 86400)}일 전`;
   return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}.`;
 }
+// "3분 전에 새로 찾음" / "방금 새로 찾음"
+function agoText(iso, verb) {
+  const r = relTime(iso);
+  return r === "방금" ? `방금 ${verb}` : `${r}에 ${verb}`;
+}
+function shortDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+}
+function hourText(h) {
+  return h < 12 ? `오전 ${h}시` : `오후 ${h === 12 ? 12 : h - 12}시`;
+}
 
-// 직원이 처리한 시각: "23분 전 · 10/7(화) 14:05" (몇 분 전 + 날짜·요일·시각)
+// 직원이 처리한 시각: "23분 전 · 10/7(화) 14:05"
 function doneTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -111,9 +147,23 @@ function num(n) {
   return Number(n).toLocaleString("ko-KR");
 }
 
+function compactNum(n) {
+  if (n == null) return "?";
+  if (n >= 100000000) return `${(n / 100000000).toFixed(1).replace(/\.0$/, "")}억`;
+  if (n >= 10000) return `${(n / 10000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, "")}만`;
+  return num(n);
+}
+
+function durationText(sec) {
+  if (sec == null) return "";
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const mm = h ? String(m).padStart(2, "0") : m;
+  return `${h ? h + ":" : ""}${mm}:${String(s).padStart(2, "0")}`;
+}
+
 let toastTimer = null;
 let toastUndo = null;
-// undo 를 주면 [되돌리기] 버튼이 붙고 조금 더 오래 보인다 (실수로 누른 완료·건너뛰기를 바로 되돌릴 수 있게)
+// undo 를 주면 [되돌리기] 버튼이 붙고 10초 동안 보인다 (실수로 누른 완료·건너뛰기를 바로 되돌릴 수 있게)
 function toast(msg, undo) {
   const el = $("#toast");
   el.querySelector(".msg").textContent = msg;
@@ -122,7 +172,7 @@ function toast(msg, undo) {
   btn.hidden = !undo;
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.classList.remove("show"); toastUndo = null; }, undo ? 6000 : 2500);
+  toastTimer = setTimeout(() => { el.classList.remove("show"); toastUndo = null; }, undo ? 10000 : 3000);
 }
 $("#toast .undo").addEventListener("click", async () => {
   const fn = toastUndo;
@@ -150,33 +200,75 @@ function productById(id) {
   return (meta?.products || []).find((p) => p.id === id);
 }
 
-// ---------------------------------------------------------------- 상단 상태/탭
+// ---------------------------------------------------------------- 화면 전환 (왼쪽 메뉴 · 주소의 #feed 같은 꼬리)
+function viewFromHash() {
+  const h = location.hash.slice(1);
+  return VIEWS[h] ? h : null;
+}
+
+function switchView(v) {
+  if (!VIEWS[v] || v === state.view) return;
+  state.view = v;
+  if (v === "feed" || v === "exposure") state.kinView = v;
+  saveFilters();
+  selectedId = null;
+  items = [];
+  $("#work").innerHTML = "";
+  closeSheet();
+  if (location.hash !== "#" + v) history.replaceState(null, "", "#" + v);
+  renderViews();
+  if (meta) { renderRunBar(); renderTabs(); renderChips(); renderNotice(); }
+  $("#list").innerHTML = '<div class="loading">불러오는 중…</div>';
+  loadList().catch((e) => toast(e.message));
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", () => {
+  const v = viewFromHash();
+  if (v) switchView(v);
+});
+
+// ---------------------------------------------------------------- 위쪽: 오늘 한 일 · 새로고침 · 제목
 async function loadMeta() {
   meta = await api("/api/meta");
   renderViews();
-  renderStatus();
+  renderToday();
+  renderRunBar();
   renderTabs();
   renderChips();
   renderNotice();
-  renderExposureBar();
-  renderSocialBar();
-  renderResultsBar();
-  if (wasRunning && !meta.running) loadList();
+  if (state.view === "results") renderResultsTools();
+  if (wasRunning && !meta.running) loadList({ keep: true });
   wasRunning = meta.running;
   const newTotal = meta.counts.all ? meta.counts.all.new : Object.values(meta.counts.products).reduce((a, p) => a + p.new, 0);
   document.title = (newTotal ? `(${newTotal}) ` : "") + "답변·댓글 센터";
 }
 
+function pageDesc() {
+  if (state.view === "feed") return `방금 올라온 질문 중 우리 제품과 맞는 것 · ${state.sort === "latest" ? "최신순" : "답하기 좋은 순"}`;
+  if (state.view === "exposure") return "검색하면 위에 뜨는 글이에요. 여기 단 답변은 오래 보여요.";
+  if (state.view === "results") {
+    const h = meta?.track?.hour;
+    if (h == null) return "올린 답변·댓글이 지금도 보이는지 확인해요.";
+    return h < 0 ? "올린 답변·댓글이 지금도 보이는지 확인해요. (자동 확인은 꺼져 있어요)" : `올린 답변·댓글이 지금도 보이는지 매일 ${hourText(h)}에 확인해요.`;
+  }
+  const opts = SORT_OPTIONS[state.view];
+  const label = (opts.find(([v]) => v === state[sortKey()]) || opts[0])[1];
+  const what = { cafe: "네이버 카페 글", youtube: "유튜브 영상", threads: "쓰레드 글" }[state.view];
+  return `우리 제품과 맞는 ${what} · ${label}`;
+}
+
 function renderViews() {
-  const group = groupOf(state.view);
-  document.querySelectorAll(".view").forEach((b) => b.classList.toggle("active", b.dataset.group === group));
-  document.querySelectorAll(".subview").forEach((b) => b.classList.toggle("active", b.dataset.view === state.view));
-  $("#subviews").hidden = group !== "kin";
+  $$(".nav-item[data-view]").forEach((a) => a.classList.toggle("on", a.dataset.view === state.view));
+  const tab = state.view === "exposure" ? "exposure" : state.view === "results" ? "results" : "todo";
+  $$(".tabbar [data-tab]").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
+  $("#page-title").textContent = VIEWS[state.view];
+  $("#page-desc").textContent = pageDesc();
   $("#feed-toolbar").hidden = state.view !== "feed";
   $("#exp-toolbar").hidden = state.view !== "exposure";
   $("#social-toolbar").hidden = !isSocial();
   $("#results-toolbar").hidden = state.view !== "results";
-  $("#s-kind").hidden = state.view !== "youtube";
+  $("#split").classList.toggle("single", state.view === "results");
+  $("#s-kind-wrap").hidden = state.view !== "youtube";
   if (isSocial()) {
     const sel = $("#s-sort");
     const opts = SORT_OPTIONS[state.view];
@@ -187,172 +279,134 @@ function renderViews() {
   if (meta) renderGroupCounts();
 }
 
-// 상단 탭 옆 숫자: 처리할 글 수
+// 왼쪽 메뉴 옆 숫자: 처리할 글 수 (작업 결과는 안 보이는 글 수)
 function renderGroupCounts() {
   const sum = (counts) => Object.values(counts || {}).reduce((a, p) => a + p.total, 0);
-  const n = {
-    kin: meta.counts.all ? meta.counts.all.total : sum(meta.counts.products), youtube: sum(meta.social.counts.youtube),
-    threads: sum(meta.social.counts.threads), cafe: sum(meta.social.counts.cafe),
-  };
-  for (const [k, v] of Object.entries(n)) {
-    const el = $(`#cnt-${k}`);
+  const set = (sel, v, title) => {
+    const el = $(sel);
+    if (!el) return;
     el.textContent = v ? num(v) : "";
-    el.title = v ? `처리할 글 ${num(v)}개` : "";
-  }
-  const bad = (resultItems || []).filter((i) => resultBucket(i) === "problem").length;
-  $("#cnt-results").textContent = bad ? `⚠️ ${bad}` : "";
-  $("#cnt-results").title = bad ? `안 보이는 답변·댓글 ${bad}개` : "";
+    el.title = v ? title : "";
+  };
+  set("#cnt-kin", meta.counts.all ? meta.counts.all.total : sum(meta.counts.products), "처리할 새 질문");
+  set("#cnt-cafe", sum(meta.social.counts.cafe), "처리할 카페 글");
+  set("#cnt-youtube", sum(meta.social.counts.youtube), "처리할 영상");
+  set("#cnt-threads", sum(meta.social.counts.threads), "처리할 쓰레드 글");
+  if (exposureGroups) set("#cnt-exposure", exposureTodoCount(), "아직 답하지 않은 상위노출 글");
+  const bad = resultItems ? resultItems.filter((i) => resultBucket(i) === "problem").length : (meta.track.problems || 0);
+  $("#cnt-results").textContent = bad ? `안 보임 ${num(bad)}` : "";
+  $("#cnt-results").title = bad ? "올렸는데 지금 안 보이는 답변·댓글" : "";
+  $("#tab-cnt-results").textContent = bad ? num(bad) : "";
 }
 
-function myToday() {
-  const me = meta.auth ? meta.user.username : "";
-  return (meta.answer_stats.find((s) => s.username === me) || {}).today || 0;
-}
-
-function renderStatus() {
-  // 상단: 오늘 완료한 답변·댓글 (내가 얼마나 했는지 한눈에)
-  const today = meta.answer_stats.reduce((a, s) => a + s.today, 0);  // 직원 화면이면 서버가 자기 것만 보내 줌
-  // 직원별 하루 목표 (예: 김직원 12/30) — 목표가 있는 직원은 오른쪽 칸에, 나머지(관리자 등)만 여기
+function renderToday() {
+  const stats = meta.answer_stats;
+  const total = stats.reduce((a, s) => a + s.today, 0); // 직원 화면이면 서버가 자기 것만 보내 줌
+  const week = stats.reduce((a, s) => a + (s.week || 0), 0);
+  const admin = meta.user.role === "admin";
+  const who = !meta.auth ? "오늘" : admin ? "오늘 모두" : `오늘 ${esc(meta.user.name || personName(myName()))}님`;
+  $("#today").innerHTML = `<b>${who}</b> <span class="muted">· ${num(total)}개 완료</span>`;
+  $("#today").title = `지식iN 답변 + 카페·유튜브·쓰레드 댓글 · 이번 주 ${num(week)}개`;
   const goals = meta.goals || [];
-  const box = $("#goals");
-  if (box) {
-    box.hidden = !goals.length;
-    box.innerHTML = goals.map((g) => `<span class="goal-person"><b class="nm">${esc(g.name)}</b>${g.items.map((it) => {
-      const ok = it.done >= it.goal;
-      const pct = Math.min(100, Math.round((it.done / it.goal) * 100));
-      return `<span class="goal ${ok ? "done" : ""}" title="오늘 완료한 ${esc(it.label)} · 하루 목표 ${it.goal}개" style="--p:${pct}%">`
-        + `${esc(it.label)} <b>${it.done}</b>/${it.goal}${ok ? " ✓" : ""}</span>`;
-    }).join("")}</span>`).join("");
+  const bar = (it) => {
+    const ok = it.done >= it.goal;
+    const pct = Math.min(100, Math.round((it.done / it.goal) * 100));
+    return `<span class="goal ${ok ? "done" : ""}" title="오늘 완료한 ${esc(it.label)} · 하루 목표 ${it.goal}개">`
+      + `<span class="g-label">${esc(it.label)}</span><span class="bar" style="--p:${pct}%"><i></i></span>`
+      + `<b>${it.done}</b><span class="g-of">/ ${it.goal}</span></span>`;
+  };
+  let html;
+  if (!admin) {
+    html = goals.flatMap((g) => g.items.map(bar)).join("");
+  } else {
+    html = goals.map((g) => `<span class="goal-person"><span class="nm">${esc(g.name)}</span>${g.items.map(bar).join("")}</span>`).join("");
+    // 목표가 없는 사람(관리자 등)이 오늘 한 것
+    const inGoals = new Set(goals.map((g) => g.username));
+    html += stats.filter((s) => s.today && !inGoals.has(s.username))
+      .map((s) => `<span class="goal-person"><span class="nm">${esc(s.name || "관리자")}</span><span class="muted">${s.today}개</span></span>`).join("");
   }
-  const inGoals = new Set(goals.map((g) => g.username));
-  const people = meta.auth ? meta.answer_stats.filter((s) => s.today && !inGoals.has(s.username)) : [];
-  const who = people.map((s) => `${esc(s.name)} <b>${s.today}</b>`).join(" · ");
-  const week = meta.answer_stats.reduce((a, s) => a + (s.week || 0), 0);
-  $("#run-status").innerHTML =
-    `<span class="today" title="지식iN 답변 + 유튜브·쓰레드 댓글 · 이번 주 ${week}건">✓ 오늘 완료 <b>${today}</b>건</span>`
-    + (who ? `<span class="who">${who}</span>` : "");
+  $("#goals").innerHTML = html;
+}
 
-  // 새 질문 도구줄: 지식iN 수집 상태
-  const r = meta.last_run;
-  const parts = [];
-  if (meta.running && meta.running_kind === "collect") parts.push("<b>새 질문 찾는 중…</b>");
-  else if (r) parts.push(`${relTime(r.finished_at || r.started_at)} 새로 찾음 · 새 질문 ${r.new_relevant}건`);
-  else parts.push("아직 찾아본 적이 없어요");
-  if (!meta.interval) parts.push("자동으로 찾기 꺼짐");
-  else if (!meta.running && meta.next_run_at) parts.push(`다음 ${untilTime(meta.next_run_at)}`);
-  if (meta.running && meta.running_kind !== "collect") {
-    const label = { exposure: "상위노출 확인 중", social: "유튜브·쓰레드 찾는 중", keywords: "검색어 만드는 중", track: "작업 결과 확인 중" }[meta.running_kind];
-    if (label) parts.push(`<span class="muted">(${label}…)</span>`);
+// 오른쪽 위: "3분 전에 새로 찾음 [새로고침]" — 지금 보는 화면 기준
+function runInfo() {
+  const v = state.view;
+  if (v === "feed") {
+    const r = meta.last_run;
+    return {
+      kind: "collect", url: "/api/collect", label: "새로고침", started: "새 질문을 찾기 시작했어요",
+      text: r ? agoText(r.finished_at || r.started_at, "새로 찾음") : "아직 찾아본 적이 없어요",
+      tip: [meta.interval ? `${meta.interval}분마다 자동으로 찾아요` : "자동으로 찾기 꺼짐",
+        meta.next_run_at && !meta.running ? `다음 ${untilTime(meta.next_run_at)}` : "",
+        r ? `지난번 새 질문 ${r.new_relevant}건` : ""].filter(Boolean).join(" · "),
+      btnTip: "네이버에서 새 질문을 지금 찾아와요",
+    };
   }
-  $("#feed-status").innerHTML = parts.join(" · ");
-  const btn = $("#collect-btn");
-  const collecting = meta.running && meta.running_kind === "collect";
-  btn.disabled = collecting;
-  btn.textContent = collecting ? "찾는 중…" : "지금 찾기";
-}
-
-function renderExposureBar() {
-  const x = meta.exposure;
-  const parts = [];
-  if (meta.running && meta.running_kind === "exposure") parts.push("<b>확인 중…</b> (검색어가 많으면 몇 분 걸립니다)");
-  else if (x.last_run) parts.push(`마지막 확인 ${relTime(x.last_run.finished_at || x.last_run.started_at)}`);
-  else parts.push("아직 확인해 본 적이 없어요");
-  if (x.interval_hours) parts.push(`${x.interval_hours}시간마다 자동 확인${x.next_at && !meta.running ? ` (다음 ${untilTime(x.next_at)})` : ""}`);
-  parts.push(`검색어 ${x.keywords}개${x.hanja ? ` + 한자 검색어 ${num(x.hanja)}개 (한 번에 ${x.hanja_per_run}개씩 돌아가며)` : ""}`);
-  $("#exp-status").innerHTML = parts.join(" · ");
-  const btn = $("#exp-check-btn");
-  const checking = meta.running && meta.running_kind === "exposure";
-  btn.disabled = checking || !(x.keywords || x.hanja);
-  btn.textContent = checking ? "확인 중…" : "지금 확인";
-}
-
-function renderCafeBar() {
-  const x = meta.cafe;
-  const parts = [];
-  const busy = meta.running && meta.running_kind === "cafe";
-  if (busy) parts.push("<b>찾는 중…</b>");
-  else if (x.last_run) parts.push(`${relTime(x.last_run.finished_at || x.last_run.started_at)} 새로 찾음`);
-  else parts.push("아직 찾아본 적이 없어요");
-  if (x.interval_minutes) parts.push(`${x.interval_minutes}분마다 자동${x.next_at && !meta.running ? ` (다음 ${untilTime(x.next_at)})` : ""}`);
-  parts.push(`검색어 ${x.queries}개`);
-  $("#social-status").innerHTML = parts.join(" · ");
-  const btn = $("#social-collect-btn");
-  btn.disabled = busy || !x.enabled || !x.queries;
-  btn.textContent = busy ? "찾는 중…" : "지금 찾기";
-  btn.removeAttribute("title");
-}
-
-function renderSocialBar() {
-  if (state.view === "cafe") return renderCafeBar();
+  if (v === "exposure") {
+    const x = meta.exposure;
+    return {
+      kind: "exposure", url: "/api/exposure/check", label: "새로고침", started: "상위노출 확인을 시작했어요",
+      text: x.last_run ? `${agoText(x.last_run.finished_at || x.last_run.started_at, "확인")} · 검색어 ${num(x.keywords)}개` : "아직 확인해 본 적이 없어요",
+      tip: [x.interval_hours ? `${x.interval_hours}시간마다 자동 확인` : "자동 확인 꺼짐",
+        x.next_at && !meta.running ? `다음 ${untilTime(x.next_at)}` : "",
+        x.hanja ? `한자 검색어 ${num(x.hanja)}개 (한 번에 ${x.hanja_per_run}개씩 돌아가며)` : ""].filter(Boolean).join(" · "),
+      disabled: !(x.keywords || x.hanja), btnTip: "검색 상위 글을 지금 다시 확인해요 (검색어가 많으면 몇 분 걸려요)",
+    };
+  }
+  if (v === "results") {
+    const x = meta.track;
+    return {
+      kind: "track", url: "/api/results/check", label: "지금 다시 확인", started: "확인을 시작했어요",
+      text: x.last_run ? agoText(x.last_run.finished_at || x.last_run.started_at, "확인함") : "아직 확인 전이에요",
+      tip: x.hour < 0 ? "자동 확인 꺼짐" : `매일 ${hourText(x.hour)} 자동 확인${x.next_at ? ` · 다음 ${untilTime(x.next_at)}` : ""}`,
+      disabled: x.hour < 0, btnTip: "올린 답변·댓글이 보이는지 지금 확인해요 (글이 많으면 몇 분 걸려요)",
+    };
+  }
+  if (v === "cafe") {
+    const x = meta.cafe;
+    return {
+      kind: "cafe", url: "/api/cafe/collect", label: "새로고침", started: "카페 글을 찾기 시작했어요",
+      text: x.last_run ? agoText(x.last_run.finished_at || x.last_run.started_at, "새로 찾음") : "아직 찾아본 적이 없어요",
+      tip: [x.interval_minutes ? `${x.interval_minutes}분마다 자동` : "자동으로 찾기 꺼짐",
+        x.next_at && !meta.running ? `다음 ${untilTime(x.next_at)}` : "", `검색어 ${x.queries}개`].filter(Boolean).join(" · "),
+      disabled: !x.enabled || !x.queries, btnTip: "네이버 카페에서 새 글을 지금 찾아와요",
+    };
+  }
   const x = meta.social;
-  const parts = [];
-  const on = x.platforms[state.view];
-  if (meta.running && meta.running_kind === "social") parts.push("<b>찾는 중…</b>");
-  else if (x.last_run) parts.push(`${relTime(x.last_run.finished_at || x.last_run.started_at)} 새로 찾음`);
-  else parts.push("아직 찾아본 적이 없어요");
-  if (x.interval_hours) parts.push(`${x.interval_hours}시간마다 자동${x.next_at && !meta.running ? ` (다음 ${untilTime(x.next_at)})` : ""}`);
-  parts.push(`검색어 ${x.queries}개`);
-  $("#social-status").innerHTML = parts.join(" · ");
-  const btn = $("#social-collect-btn");
-  const busy = meta.running && meta.running_kind === "social";
-  btn.disabled = busy || !(x.platforms.youtube || x.platforms.threads);
-  btn.textContent = busy ? "찾는 중…" : "지금 찾기";
-  if (!on && isSocial()) btn.title = `${PLATFORM_NAMES[state.view]} 키가 없어 이 탭은 수집하지 않습니다`;
-  else btn.removeAttribute("title");
+  return {
+    kind: "social", url: "/api/social/collect", label: "새로고침", started: "유튜브·쓰레드에서 찾기 시작했어요",
+    text: x.last_run ? agoText(x.last_run.finished_at || x.last_run.started_at, "새로 찾음") : "아직 찾아본 적이 없어요",
+    tip: [x.interval_hours ? `${x.interval_hours}시간마다 자동` : "자동으로 찾기 꺼짐",
+      x.next_at && !meta.running ? `다음 ${untilTime(x.next_at)}` : "", `검색어 ${x.queries}개`].filter(Boolean).join(" · "),
+    disabled: !(x.platforms.youtube || x.platforms.threads),
+    btnTip: x.platforms[v] ? "유튜브·쓰레드에서 새 글을 지금 찾아와요" : `${PLATFORM_NAMES[v]} 키가 없어 이 화면은 찾지 않아요`,
+  };
 }
 
-function renderResultsBar() {
-  const x = meta.track;
-  const parts = [];
-  const busy = meta.running && meta.running_kind === "track";
-  if (busy) parts.push("<b>확인 중…</b> (글이 많으면 몇 분 걸립니다)");
-  if (x.hour < 0) parts.push("자동 확인 꺼짐");
-  else parts.push(`매일 오전 ${x.hour}시 자동 확인`);
-  if (!busy && x.last_run) parts.push(`마지막 확인 ${relTime(x.last_run.finished_at || x.last_run.started_at)}`);
-  if (!busy && x.next_at) parts.push(`다음 ${untilTime(x.next_at)}`);
-  if (resultItems) {
-    const n = { visible: 0, problem: 0, unknown: 0 };
-    resultItems.forEach((i) => n[resultBucket(i)]++);
-    parts.push(`<b class="ok-txt">✅ ${n.visible}</b> · <b class="bad-txt">⚠️ ${n.problem}</b> · 확인 전 ${n.unknown}`);
-    const rank = kinRankSummary(resultItems.filter((i) => !state.product || i.product === state.product));
-    if (rank) parts.push(`<br>${rank}`);
-  }
-  $("#results-status").innerHTML = parts.join(" · ");
-  const btn = $("#results-check-btn");
-  btn.disabled = busy || x.hour < 0;
-  btn.textContent = busy ? "확인 중…" : "지금 확인";
-  // 직원별 보기 (로그인 사용 시)
-  const sel = $("#r-by");
-  sel.hidden = !meta.auth;
-  if (meta.auth && !sel.options.length) {
-    sel.innerHTML = `<option value="">모든 직원</option>` + Object.entries(meta.people || {}).map(([u, n]) => `<option value="${esc(u)}">${esc(n)}</option>`).join("");
-    sel.value = state.rBy;
-  }
+function renderRunBar() {
+  const r = runInfo();
+  const busy = meta.running && meta.running_kind === r.kind;
+  const other = meta.running && !busy ? RUN_LABEL[meta.running_kind] : "";
+  const text = busy ? `<b>${RUN_LABEL[r.kind]}…</b>` : r.text;
+  $("#view-status").innerHTML = text + (other ? ` <span class="muted">(${other}…)</span>` : "");
+  $("#view-status").title = r.tip;
+  const btn = $("#refresh-btn");
+  btn.disabled = busy || !!r.disabled;
+  btn.textContent = busy ? "하는 중…" : r.label;
+  btn.title = r.btnTip || "";
 }
 
-function exposureCounts() {
-  // 제품별: 상위노출 글 중 아직 처리 안 한 글 수
-  const counts = {};
-  for (const g of exposureGroups || []) {
-    const c = counts[g.product] || (counts[g.product] = { total: 0, new: 0, seen: new Set() });
-    for (const p of g.posts) {
-      if (c.seen.has(p.doc_id) || !["new", "opened"].includes(p.status)) continue;
-      c.seen.add(p.doc_id);
-      c.total += 1;
-    }
+$("#refresh-btn").addEventListener("click", async () => {
+  const r = runInfo();
+  try {
+    const res = await api(r.url, {});
+    toast(res.started ? (meta.running ? "지금 하는 일이 끝나면 이어서 할게요" : r.started) : "이미 하고 있어요");
+    wasRunning = true;
+    setTimeout(loadMeta, 800);
+  } catch (e) {
+    toast(e.message);
   }
-  return counts;
-}
-
-function resultCounts() {
-  const counts = {};
-  for (const i of filteredResults(false)) {
-    const c = counts[i.product] || (counts[i.product] = { total: 0, new: 0 });
-    c.total += 1;
-    if (resultBucket(i) === "problem") c.new += 1; // 빨간 숫자 = 안 보이는 글
-  }
-  return counts;
-}
+});
 
 // [할 일 N] 숫자: 지금 고른 제품 기준
 function renderSegCounts() {
@@ -367,31 +421,73 @@ function renderSegCounts() {
   $("#s-status [data-count]").textContent = sc ? num(sc) : "";
 }
 
+function exposureCounts() {
+  // 제품별: 상위노출 글 중 아직 처리 안 한 글 수
+  const counts = {};
+  for (const g of exposureGroups || []) {
+    const c = counts[g.product] || (counts[g.product] = { total: 0, new: 0, seen: new Set() });
+    for (const p of g.posts) {
+      const status = (itemById(p.doc_id) || p).status;
+      if (c.seen.has(p.doc_id) || !["new", "opened"].includes(status)) continue;
+      c.seen.add(p.doc_id);
+      c.total += 1;
+    }
+  }
+  return counts;
+}
+function exposureTodoCount() {
+  const seen = new Set();
+  for (const g of exposureGroups || []) {
+    for (const p of g.posts) if (isTodo(itemById(p.doc_id) || p)) seen.add(p.doc_id);
+  }
+  return seen.size;
+}
+
+function resultCounts() {
+  const counts = {};
+  for (const i of filteredResults(false)) {
+    const c = counts[i.product] || (counts[i.product] = { total: 0, new: 0 });
+    c.total += 1;
+  }
+  return counts;
+}
+
+// 제품 알약: [전체 8] [● 닥사렌 4] … (할 일이 없는 제품은 숨김)
 function renderTabs() {
   if (meta) renderSegCounts();
   const counts = state.view === "results" ? resultCounts() : state.view === "exposure" ? exposureCounts() : isSocial() ? (meta.social.counts[state.view] || {}) : meta.counts.products;
   const all = counts === meta.counts.products && meta.counts.all
-    ? meta.counts.all  // 여러 제품에 걸린 질문을 두 번 세지 않게
-    : Object.values(counts).reduce((a, p) => ({ total: a.total + p.total, new: a.new + p.new }), { total: 0, new: 0 });
+    ? meta.counts.all // 여러 제품에 걸린 질문을 두 번 세지 않게
+    : state.view === "exposure" ? { total: exposureTodoCount() }
+      : Object.values(counts).reduce((a, p) => ({ total: a.total + p.total }), { total: 0 });
+  const hideZero = state.view === "results" || (state.view === "exposure" ? state.expUnanswered
+    : isSocial() ? state.sStatus === "todo" : state.status === "todo");
   const tabs = [{ id: "", name: "전체", color: "", c: all }]
-    .concat(meta.products.map((p) => ({ ...p, c: counts[p.id] || { total: 0, new: 0 } })));
+    .concat(meta.products.map((p) => ({ ...p, c: counts[p.id] || { total: 0 } })))
+    .filter((t) => !t.id || !hideZero || t.c.total || t.id === state.product);
   $("#tabs").innerHTML = tabs.map((t) => `
-    <button class="tab ${state.product === t.id ? "active" : ""}" data-product="${esc(t.id)}" style="${t.color ? `--c:${esc(t.color)}` : ""}">
-      ${t.color ? '<span class="dot"></span>' : ""}${esc(t.name)}
-      <span class="n">${t.c.total}</span>${t.c.new ? `<span class="new ${state.view === "results" ? "warn" : ""}">${t.c.new}</span>` : ""}
+    <button type="button" class="tab ${state.product === t.id ? "active" : ""}" data-product="${esc(t.id)}" style="${t.color ? `--c:${esc(t.color)}` : ""}" aria-pressed="${state.product === t.id}">
+      ${t.color ? '<span class="dot"></span>' : ""}${esc(t.name)} <span class="n">${num(t.c.total)}</span>
     </button>`).join("");
 }
 
 function renderChips() {
   const p = productById(state.product);
-  if (!p || state.view === "exposure" || state.view === "results") { $("#chips").innerHTML = ""; return; }
+  if (!p || state.view === "exposure" || state.view === "results" || !p.categories.length) { $("#chips").innerHTML = ""; return; }
   const counts = isSocial() ? (meta.social.counts[state.view] || {}) : meta.counts.products;
   const cc = counts[p.id]?.categories || {};
-  const chips = [{ name: "", label: "모든 카테고리" }].concat(p.categories.map((c) => ({ name: c, label: c })));
+  const chips = [{ name: "", label: "모든 주제" }].concat(p.categories.map((c) => ({ name: c, label: "#" + c })));
   $("#chips").innerHTML = chips.map((c) => `
-    <button class="chip ${state.category === c.name ? "active" : ""}" data-category="${esc(c.name)}">
+    <button type="button" class="chip ${state.category === c.name ? "active" : ""}" data-category="${esc(c.name)}">
       ${esc(c.label)}${c.name ? `<span class="n">${cc[c.name] || 0}</span>` : ""}
     </button>`).join("");
+}
+
+function noteHtml(html, bad) {
+  return `<div class="notice ${bad ? "bad" : ""}">${html}</div>`;
+}
+function errorsHtml(title, errors) {
+  return `<b>${title}</b><ul>${errors.slice(0, 5).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`;
 }
 
 function renderNotice() {
@@ -400,14 +496,12 @@ function renderNotice() {
   const r = state.view === "exposure" ? meta.exposure.last_run : meta.last_run;
   const what = state.view === "exposure" ? "상위노출 확인" : "수집";
   const notes = [];
-  if (r && r.errors && r.errors.length) {
-    notes.push(`<b>마지막 ${what}에서 오류 ${r.errors.length}건</b><ul>${r.errors.slice(0, 5).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`);
-  }
+  if (r && r.errors && r.errors.length) notes.push(noteHtml(errorsHtml(`마지막 ${what}에서 오류 ${r.errors.length}건`, r.errors), true));
   if (meta.mode === "web" && state.view === "feed" && meta.user.role === "admin" && !dismissed("webmode")) {
-    notes.push(`<button class="close" data-dismiss="webmode" title="닫기" aria-label="닫기">×</button>`
-      + "네이버 검색 API 키가 없어 <b>웹 검색 모드</b>로 찾고 있어요. 키를 넣으면 더 빠르고 안정적입니다 → <a href='/settings'>설정</a>");
+    notes.push(noteHtml(`<button class="close" data-dismiss="webmode" title="닫기" aria-label="닫기">×</button>`
+      + "네이버 검색 API 키가 없어 <b>웹 검색 모드</b>로 찾고 있어요. 키를 넣으면 더 빠르고 안정적이에요 → <a href='/settings'>설정</a>"));
   }
-  $("#notice").innerHTML = notes.map((n) => `<div class="notice">${n}</div>`).join("");
+  $("#notice").innerHTML = notes.join("");
 }
 
 function renderSocialNotice() {
@@ -415,304 +509,472 @@ function renderSocialNotice() {
   const notes = [];
   if (state.view === "cafe") {
     const errs = meta.cafe.last_run?.errors || [];
-    if (errs.length) notes.push(`<b>마지막으로 찾을 때 오류 ${errs.length}건</b><ul>${errs.slice(0, 5).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`);
-    if (!meta.cafe.enabled) notes.push("네이버 API 키가 없어 카페 글을 찾지 않습니다. 지식iN 과 같은 키를 씁니다.");
-    else if (!meta.cafe.queries && meta.user.role === "admin") notes.push("카페 검색어가 없습니다. <a href='/settings'>설정</a>에서 제품에 <b>cafe: keywords</b> 를 넣어 주세요.");
-    notes.push(`<button class="close" data-dismiss="cafe-help" title="닫기" aria-label="닫기">×</button>카페 글에 댓글을 달려면 그 카페에 <b>가입</b>해야 하는 경우가 많아요. 제목을 누르면 카페 글이 새 창으로 열립니다.`);
-    $("#notice").innerHTML = notes.filter((n) => !(n.includes("cafe-help") && dismissed("cafe-help"))).map((n) => `<div class="notice">${n}</div>`).join("");
+    if (errs.length) notes.push(noteHtml(errorsHtml(`마지막으로 찾을 때 오류 ${errs.length}건`, errs), true));
+    if (!meta.cafe.enabled) notes.push(noteHtml("네이버 API 키가 없어 카페 글을 찾지 않아요. 지식iN 과 같은 키를 써요."));
+    else if (!meta.cafe.queries && meta.user.role === "admin") notes.push(noteHtml("카페 검색어가 없어요. <a href='/settings'>설정</a>에서 제품에 <b>cafe: keywords</b> 를 넣어 주세요."));
+    if (!dismissed("cafe-help")) {
+      notes.push(noteHtml(`<button class="close" data-dismiss="cafe-help" title="닫기" aria-label="닫기">×</button>카페 글에 댓글을 달려면 그 카페에 <b>가입</b>해야 하는 경우가 많아요.`));
+    }
+    $("#notice").innerHTML = notes.join("");
     return;
   }
   const errors = (meta.social.last_run?.errors || []).filter((e) => e.startsWith(name) || !/^(유튜브|쓰레드) /.test(e));
-  if (errors.length) {
-    notes.push(`<b>마지막으로 찾을 때 오류 ${errors.length}건</b><ul>${errors.slice(0, 5).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`);
-  }
+  if (errors.length) notes.push(noteHtml(errorsHtml(`마지막으로 찾을 때 오류 ${errors.length}건`, errors), true));
   if (!meta.social.platforms[state.view]) {
     const key = state.view === "youtube" ? "유튜브 Data API 키" : "쓰레드 액세스 토큰";
     const [missing, obj] = state.view === "youtube" ? ["유튜브 API 키가", "를"] : ["쓰레드 토큰이", "을"];
-    const how = meta.user.role === "admin" ? `<a href="/settings">설정</a> → API 키 → 유튜브 · 쓰레드에 <b>${key}</b>${obj} 넣으면 자동으로 찾아옵니다. (발급 방법도 거기 있어요)` : `관리자에게 ${key} 등록을 요청하세요.`;
+    const how = meta.user.role === "admin" ? `<a href="/settings">설정</a> → 연결 상태에서 <b>${key}</b>${obj} 넣으면 자동으로 찾아와요.` : `관리자에게 ${key} 등록을 요청하세요.`;
     let links = "";
     if (state.view === "threads") {
       const qs = [...new Set(meta.products.flatMap((p) => p.social_queries || []))];
       links = `<div class="links">토큰 없이 직접 보기: ${qs.map((q) => `<a href="https://www.threads.net/search?q=${encodeURIComponent(q)}&serp_type=recent" target="_blank" rel="noopener">${esc(q)} ↗</a>`).join(" ")}</div>`;
     }
-    notes.push(`${missing} 없습니다. ${how}${links}`);
+    notes.push(noteHtml(`${missing} 없어요. ${how}${links}`));
   }
-  $("#notice").innerHTML = notes.map((n) => `<div class="notice">${n}</div>`).join("");
+  $("#notice").innerHTML = notes.join("");
 }
 
 function renderResultsNotice() {
   const notes = [];
   const r = meta.track.last_run;
-  if (r && r.errors && r.errors.length) {
-    notes.push(`<b>마지막 확인에서 오류 ${r.errors.length}건</b> (다음 확인 때 다시 시도합니다)<ul>${r.errors.slice(0, 5).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`);
-  }
-  if (!meta.track.youtube) notes.push("유튜브 API 키가 없어 유튜브 댓글은 확인하지 않습니다.");
-  $("#notice").innerHTML = notes.map((n) => `<div class="notice">${n}</div>`).join("");
+  if (r && r.errors && r.errors.length) notes.push(noteHtml(errorsHtml(`마지막 확인에서 오류 ${r.errors.length}건 (다음 확인 때 다시 시도해요)`, r.errors), true));
+  if (!meta.track.youtube) notes.push(noteHtml("유튜브 API 키가 없어 유튜브 댓글은 확인하지 않아요."));
+  $("#notice").innerHTML = notes.join("");
 }
 
-// ---------------------------------------------------------------- 작업 결과
-function resultBucket(i) {
-  const st = i.check?.state;
-  if (st === "visible") return "visible";
-  if (st === "missing" || st === "gone" || st === "comments_off") return "problem";
-  return "unknown";
-}
-
-const isDropped = (i) => i.platform === "kin" && i.check?.rank && i.check.prev_rank && i.check.rank > i.check.prev_rank;
-const isLowRank = (i) => i.platform === "kin" && i.check?.state === "visible" && i.check.rank > 3;
-
-function filteredResults(byProduct = true) {
-  return (resultItems || []).filter((i) =>
-    (!byProduct || !state.product || i.product === state.product)
-    && (!state.rPlatform || i.platform === state.rPlatform)
-    && (!state.rState || (state.rState === "dropped" ? isDropped(i) : state.rState === "low" ? isLowRank(i) : resultBucket(i) === state.rState))
-    && (!state.rBy || i.status_by === state.rBy));
-}
-
-async function loadResults() {
-  const data = await api("/api/results");
-  if (state.view !== "results") return;
-  resultItems = data.items;
-  renderTabs();
-  renderGroupCounts();
-  renderResultsBar();
-  const items = filteredResults();
-  const list = $("#list");
-  if (!items.length) {
-    list.innerHTML = resultItems.length
-      ? `<div class="empty">조건에 맞는 글이 없습니다.</div>`
-      : `<div class="empty">아직 완료한 답변·댓글이 없습니다.<br><span class="muted">[✓ 답변완료] / [✓ 댓글완료]를 누른 글이 여기에 모이고, 매일 아침 아직 보이는지 확인합니다.</span></div>`;
-    return;
-  }
-  list.innerHTML = items.map(resultCardHtml).join("");
-}
-
-function resultStateHtml(i) {
-  const c = i.check;
-  const out = [];
-  if (!c) {
-    if (i.platform === "cafe") out.push(`<span class="rs-badge none" title="카페 댓글은 회원만 볼 수 있는 경우가 많아 자동으로 확인하지 않습니다">카페는 자동 확인 안 함</span>`);
-    else if (i.platform === "threads") out.push(`<span class="rs-badge none" title="Meta 앱 검수 전에는 남의 글에 단 답글을 확인할 수 없습니다">쓰레드는 자동 확인 안 함</span>`);
-    else out.push(`<span class="rs-badge none">확인 전</span><span>다음 확인 ${untilTime(meta.track.next_at) || "-"}</span>`);
-    return out.join("");
-  }
-  const labels = {
-    visible: ["ok", "✅ 노출 중"], missing: ["bad", "⚠️ 안 보임"], gone: ["bad", "🗑 원글 삭제됨"],
-    comments_off: ["bad", "🚫 댓글 막힘"], no_text: ["none", "✏️ 확인 불가"],
-  };
-  const [cls, label] = labels[c.state] || ["none", c.state];
-  const hints = {
-    missing: i.platform === "kin" ? "질문 페이지에 내 답변이 없습니다 (삭제·신고로 숨김 의심)" : "공개 댓글에 없습니다 (삭제·스팸 필터로 숨김 의심)",
-    no_text: "올린 답변·댓글 내용이 저장되지 않아 비교할 수 없습니다. 아래에 실제로 올린 내용을 붙여넣어 주세요.",
-  };
-  out.push(`<span class="rs-badge ${cls}" title="${esc(hints[c.state] || "")}">${label}</span>`);
-  if (c.state === "visible") {
-    if (c.adopted) out.push(`<span class="badge hot">채택됨</span>`);
-    if (i.platform === "kin") out.push(...kinRankHtml(c));
-    else {
-      if (c.rank) out.push(`<span class="badge ${c.rank <= 3 ? "hot" : ""}" title="인기 댓글순 순위">인기 댓글 ${c.rank}위</span>`);
-      if (c.likes != null) out.push(`<span title="내 댓글 좋아요">♥ ${compactNum(c.likes)}</span>`);
-    }
-    if (c.replies) out.push(`<span title="내 댓글에 달린 답글">답글 ${c.replies}</span>`);
-    if (c.note) out.push(`<span>${esc(c.note)}</span>`);
-    if (c.visible_days > 1) out.push(`<span title="보이는 걸 확인한 날 수">${c.visible_days}일째 노출</span>`);
-  }
-  if (c.state !== "visible" && c.prev_state === "visible") out.push(`<b class="bad-txt">지난 확인까지는 보였음</b>`);
-  out.push(`<span>확인 ${relTime(c.checked_at)}</span>`);
-  return out.join("");
-}
-
-// 지식iN: 답변 중 몇 번째인지 + 좋아요 + 지난 확인보다 밀렸는지
-function kinRankHtml(c) {
-  const out = [];
-  if (!c.rank) return out;
-  const total = c.total ? `/${c.total}개` : "";
-  out.push(`<span class="badge rank ${c.rank === 1 ? "hot" : c.rank <= 3 ? "mid" : "low"}" title="질문 페이지에서 내 답변이 위에서 몇 번째인지 (좋아요 많은 답변이 위로 감)">답변 ${c.rank}번째${total}</span>`);
-  if (c.prev_rank && c.rank > c.prev_rank) out.push(`<b class="bad-txt" title="지난 확인 ${c.prev_rank}번째">▼ ${c.rank - c.prev_rank}칸 밀림</b>`);
-  else if (c.prev_rank && c.rank < c.prev_rank) out.push(`<b class="ok-txt" title="지난 확인 ${c.prev_rank}번째">▲ ${c.prev_rank - c.rank}칸 올라감</b>`);
-  if (c.likes != null || c.top_likes != null) {
-    const mine = c.likes != null ? `내 좋아요 ${c.likes}` : "내 좋아요 ?";
-    const top = c.top_likes != null ? ` · 다른 답변 최고 ${c.top_likes}` : "";
-    const behind = c.likes != null && c.top_likes != null && c.top_likes > c.likes;
-    out.push(`<span class="${behind ? "bad-txt" : ""}" title="좋아요 수 (다른 답변 최고보다 적으면 그 답변이 위에 있음)">${mine}${top}</span>`);
-  }
-  return out;
-}
-
-function kinRankSummary(items) {
-  const ranked = items.filter((i) => i.platform === "kin" && i.check?.state === "visible" && i.check.rank);
-  if (!ranked.length) return "";
-  const n = { first: 0, top3: 0, low: 0, dropped: 0 };
-  for (const i of ranked) {
-    const r = i.check.rank;
-    if (r === 1) n.first++; else if (r <= 3) n.top3++; else n.low++;
-    if (i.check.prev_rank && r > i.check.prev_rank) n.dropped++;
-  }
-  return `지식iN 답변 순위: <b class="ok-txt">1번째 ${n.first}</b> · 2~3번째 ${n.top3} · <b class="bad-txt">4번째 이하 ${n.low}</b>`
-    + (n.dropped ? ` · <b class="bad-txt">▼ 지난 확인보다 밀림 ${n.dropped}</b>` : "");
-}
-
-function resultCardHtml(i) {
-  // 수집을 멈춘 제품의 예전 작업도 제품 이름을 보여줌
-  const p = productById(i.product) || (meta.paused_products || []).find((x) => x.id === i.product);
-  const yt = i.platform === "youtube";
-  const pf = { kin: ["kin", "N"], youtube: ["yt", "▶"], threads: ["th", "@"], cafe: ["cf", "C"] }[i.platform];
-  const by = meta.auth && i.status_by ? ` · ${esc(personName(i.status_by))}` : "";
-  const exp = i.exposure ? `<span class="badge hot" title="[상위노출 글] 검색어 중 가장 높은 순위">검색 '${esc(i.exposure.keyword)}' ${i.exposure.rank}위</span>` : "";
-  const noText = i.check?.state === "no_text" || (!i.check && !(i.draft || "").trim() && i.platform !== "threads");
-  return `
-  <article class="card result ${resultBucket(i)}" data-kind="${i.platform === "kin" ? "question" : "social"}" data-id="${esc(i.item_id)}" style="${p ? `--c:${esc(p.color)}` : ""}">
-    ${yt && i.thumbnail ? `<a class="thumb" href="${esc(i.url)}" target="_blank" rel="noopener"><img src="${esc(i.thumbnail)}" alt="" loading="lazy"></a>` : ""}
-    <div class="card-main">
-      <a class="title" href="${esc(i.url)}" target="_blank" rel="noopener"><span class="pf ${pf[0]} mini">${pf[1]}</span>${i.is_short ? '<span class="shorts-badge">숏츠</span>' : ""}${esc(i.title || "(제목 없음)")}</a>
-      <div class="meta result-state">${resultStateHtml(i)}${exp}</div>
-      <div class="meta">
-        ${productBadge(p, null)}
-        <span>완료${by}${doneTime(i.status_changed_at)}</span>
-        ${yt && i.views != null ? `<span>조회 ${compactNum(i.views)}</span>` : ""}
-        ${(i.draft || "").trim() ? `<button class="linkish" data-act="toggle-text">올린 내용 보기</button>` : ""}
-      </div>
-      <div class="draft" ${noText ? "" : "hidden"}>
-        <textarea spellcheck="false" placeholder="실제로 올린 답변·댓글 내용을 붙여넣으세요">${esc(i.draft || "")}</textarea>
-        <div class="row">
-          <button class="btn small primary" data-act="save-text">저장</button>
-          <span class="hint">이 내용으로 내 답변·댓글을 찾습니다. 올린 뒤 고쳤다면 고친 내용으로 바꿔 주세요.</span>
-        </div>
-      </div>
-    </div>
-  </article>`;
-}
-
-// ---------------------------------------------------------------- 질문 목록
-async function loadList() {
+// ---------------------------------------------------------------- 목록 불러오기
+async function loadList(opts = {}) {
   if (state.view === "results") return loadResults();
-  if (state.view === "exposure") return loadExposure();
-  if (isSocial()) return loadSocial();
+  if (state.view === "exposure") return loadExposure(opts);
+  if (isSocial()) return loadSocial(opts);
   const params = new URLSearchParams({
     product: state.product, category: state.category, status: state.status, sort: state.sort,
     unanswered: state.unanswered ? "1" : "", include_low: state.low ? "1" : "", q: state.q,
   });
   const data = await api("/api/questions?" + params);
-  renderList(data.items);
+  if (state.view !== "feed") return;
+  items = data.items.map((q) => ({ ...q, id: q.doc_id, kind: "question" }));
+  renderList(opts);
 }
 
-function renderList(items) {
+async function loadSocial(opts = {}) {
+  const view = state.view;
+  const params = new URLSearchParams({
+    platform: view, product: state.product, category: state.category, status: state.sStatus,
+    sort: state[sortKey()],
+    shorts: view === "youtube" ? state.ytKind : "",
+    include_low: state.sLow ? "1" : "", q: state.sQ,
+  });
+  const data = await api("/api/social?" + params);
+  if (state.view !== view) return; // 그사이 다른 화면으로 옮김
+  items = data.items.map((q) => ({ ...q, id: q.post_id, kind: "social" }));
+  renderList(opts);
+}
+
+async function loadExposure(opts = {}) {
+  const data = await api("/api/exposure");
+  if (state.view !== "exposure") return;
+  exposureGroups = data.groups;
+  // 같은 글이 여러 검색어에 걸려 있으면 하나로 합침 (상태를 한 곳에서 바꾸려고)
+  const byId = new Map();
+  for (const g of exposureGroups) {
+    for (const q of g.posts) {
+      const cur = byId.get(q.doc_id);
+      if (cur) { if (!cur.keywords.includes(g.keyword)) cur.keywords.push(g.keyword); continue; }
+      byId.set(q.doc_id, { ...q, id: q.doc_id, kind: "question", keywords: [g.keyword] });
+    }
+  }
+  items = [...byId.values()];
+  renderTabs();
+  renderGroupCounts();
+  renderList(opts);
+}
+
+// 목록에 보이는 순서대로의 글 id (같은 글이 두 번 나오면 처음 것만)
+function rowIds() {
+  return [...new Set($$("#list .row[data-id]").map((r) => r.dataset.id))];
+}
+
+function emptyHtml() {
+  if (state.view === "exposure") {
+    if (!meta.exposure.keywords && !meta.exposure.hanja) {
+      const how = meta.user.role === "admin"
+        ? '<a href="/keywords">검색어 관리</a>에서 메인 키워드(예: 건선)를 넣어 주세요.'
+        : "관리자에게 메인 키워드 등록을 요청하세요.";
+      return `<div class="empty">상위노출을 확인할 검색어가 없어요.<br><span class="muted">${how}</span></div>`;
+    }
+    return `<div class="empty">아직 확인 기록이 없어요.<br><span class="muted">[새로고침]을 누르면 검색어마다 지금 위에 뜨는 지식iN 글을 찾아와요.</span></div>`;
+  }
+  if (isSocial()) {
+    const view = state.view;
+    const name = view === "youtube" ? "영상" : "글";
+    if (!meta.social.platforms[view] && view !== "cafe") return `<div class="empty">아직 찾아온 ${name}이 없어요.<br><span class="muted">키를 넣으면 여기에 쌓여요.</span></div>`;
+    if (state.sStatus === "todo" && !state.sQ) {
+      const auto = view === "cafe"
+        ? (meta.cafe.interval_minutes ? `새 글은 ${meta.cafe.interval_minutes}분마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새로 찾아와요.")
+        : meta.social.interval_hours ? `새 ${name}은 ${meta.social.interval_hours}시간마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새로 찾아와요.";
+      return `<div class="empty"><div class="big">🎉 할 일을 다 끝냈어요</div><span class="muted">${auto}</span></div>`;
+    }
+    return `<div class="empty">해당하는 ${name}이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
+  }
+  if (state.status === "todo" && !state.q) {
+    return `<div class="empty"><div class="big">🎉 할 일을 다 끝냈어요</div><span class="muted">${meta.interval ? `새 질문은 ${meta.interval}분마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새 질문을 찾아와요."}</span></div>`;
+  }
+  return `<div class="empty">해당하는 질문이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
+}
+
+// keep: 1분마다 새로 받을 때 — 목록만 다시 그리고 작업 칸(쓰던 초안)은 그대로 둠
+function renderList(opts = {}) {
   const list = $("#list");
-  if (!items.length) {
-    list.innerHTML = state.status === "todo" && !state.q
-      ? `<div class="empty"><div class="big">🎉 할 일을 다 끝냈어요</div><span class="muted">${meta.interval ? `새 질문은 ${meta.interval}분마다 자동으로 찾아와요.` : "[지금 찾기]를 누르면 새 질문을 찾아옵니다."}</span></div>`
-      : `<div class="empty">해당하는 질문이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
+  let html = "";
+  if (state.view === "exposure") html = exposureListHtml();
+  else if (items.length) html = `<div class="rows">${items.map(isSocial() ? socialRowHtml : rowHtml).join("")}</div>`;
+  if (!html) {
+    list.innerHTML = emptyHtml();
+    if (!opts.keep) { selectedId = null; $("#work").innerHTML = ""; closeSheet(); }
     return;
   }
-  list.innerHTML = items.map(cardHtml).join("");
+  list.innerHTML = html;
+  const ids = rowIds();
+  if (opts.keep) {
+    if (selectedId && ids.includes(selectedId)) markSelected();
+    else if (!$("#work").innerHTML.trim() && isWide()) selectFirst(ids);
+    return;
+  }
+  if (selectedId && ids.includes(selectedId)) { openWork(selectedId); return; }
+  selectedId = null;
+  $("#work").innerHTML = "";
+  closeSheet();
+  if (isWide()) selectFirst(ids);
 }
 
-function cardHtml(q) {
-  // 제품 탭에서 볼 때는 그 제품 기준으로 (1순위가 다른 제품이어도 이 제품에 관련으로 걸린 질문)
-  const tabMatch = state.product ? (q.matches || []).find((m) => m.product_id === state.product && m.relevant) : null;
+function selectFirst(ids) {
+  const first = ids.find((id) => itemById(id)?.status === "new") || ids.find((id) => isTodo(itemById(id))) || ids[0];
+  if (first) openWork(first);
+}
+
+function markSelected() {
+  $$("#list .row.sel").forEach((r) => r.classList.remove("sel"));
+  if (!selectedId) return;
+  $$("#list .row[data-id]").forEach((r) => { if (r.dataset.id === selectedId) r.classList.add("sel"); });
+}
+
+// ---------------------------------------------------------------- 목록 한 줄
+// 제품 탭에서 볼 때는 그 제품 기준으로 (1순위가 다른 제품이어도 이 제품에 관련으로 걸린 질문)
+function itemInfo(q) {
+  const social = q.kind === "social";
+  const tabMatch = !social && state.product ? (q.matches || []).find((m) => m.product_id === state.product && m.relevant) : null;
   const p = tabMatch ? productById(state.product) : productById(q.product);
   const bestMatch = tabMatch || (q.matches || []).find((m) => m.product_id === q.product) || (q.matches || [])[0] || {};
+  const lowProduct = !q.product ? productById(bestMatch.product_id) : null;
   const terms = (q.matches || []).flatMap((m) => m.terms || []);
-  const low = !q.product;
-  const lowProduct = low ? productById(bestMatch.product_id) : null;
-  const color = (p || lowProduct)?.color || "";
-  const recent = q.first_seen && (Date.now() - new Date(q.first_seen).getTime()) < 3 * 3600 * 1000;
-  const isNew = q.status === "new" && recent;
-
-  const ansBadge = answerBadge(q);
-  const time = q.asked_at ? `작성 ${relTime(q.asked_at)}` : `수집 ${relTime(q.first_seen)}`;
-  const snippet = q.body || q.snippet || "";
   const cats = tabMatch ? (tabMatch.categories || []) : (q.categories || []).length ? q.categories : (bestMatch.categories || []);
-  const others = (q.matches || []).filter((m) => m.relevant && m.product_id !== (p ? p.id : q.product))
+  const others = social ? [] : (q.matches || []).filter((m) => m.relevant && m.product_id !== (p ? p.id : q.product))
     .map((m) => productById(m.product_id)?.name).filter(Boolean);
-
-  return `
-  <article class="card ${low ? "low" : ""} ${q.status === "opened" ? "opened" : ""}" data-id="${esc(q.doc_id)}" ${cardData(q)} style="${color ? `--c:${esc(color)}` : ""}">
-    <div class="card-main">
-      <a class="title" href="${esc(q.url)}" target="_blank" rel="noopener" data-open title="관련도 점수 ${Math.round(bestMatch.score || q.score || 0)} · 누르면 질문이 새 창으로 열려요">
-        ${isNew ? '<span class="new-badge">NEW</span>' : ""}${highlight(q.title, terms)}
-      </a>
-      ${snippet ? `<p class="snippet">${highlight(snippet, terms)}</p>` : ""}
-      <div class="meta">
-        ${ansBadge}
-        ${q.reward ? `<span class="badge">내공 ${q.reward}</span>` : ""}
-        <span>${time}</span>
-        ${productBadge(p, lowProduct)}
-        ${cats.map((c) => `<span class="cat">#${esc(c)}</span>`).join("")}
-        ${others.length ? `<span>· ${esc(others.join(", "))}에도 해당</span>` : ""}
-        ${statusLabel(q)}
-      </div>
-      ${draftBoxHtml(q)}
-    </div>
-    <div class="actions">${actionsHtml(q)}</div>
-  </article>`;
+  return { p, lowProduct, bestMatch, terms, cats, others };
 }
 
-// 제품 탭을 골랐으면 카드마다 제품명을 또 보여주지 않음 (카드 왼쪽 색 띠로 구분)
-function productBadge(p, lowProduct) {
-  if (!p) return `<span class="badge">관련도 낮음${lowProduct && !state.product ? " · " + esc(lowProduct.name) : ""}</span>`;
-  return state.product ? "" : `<span class="badge product">${esc(p.name)}</span>`;
+function productDot(p, lowProduct) {
+  if (!p) return `<span class="pdot" style="${lowProduct ? `--c:${esc(lowProduct.color)}` : ""}">관련도 낮음${lowProduct && !state.product ? " · " + esc(lowProduct.name) : ""}</span>`;
+  return state.product ? "" : `<span class="pdot" style="--c:${esc(p.color)}">${esc(p.name)}</span>`;
+}
+
+function answerText(q) {
+  const ans = q.answer_count;
+  if (ans === 0) return `<span class="zero" title="아직 답변이 없어요 — 첫 답변이 가장 잘 보여요">답변 없음</span>`;
+  if (ans != null) return `<span>답변 ${ans}</span>`;
+  return `<span title="상세 정보를 아직 못 가져왔어요">답변 ?</span>`;
 }
 
 function statusLabel(q, social) {
   const by = meta.auth && q.status_by ? ` · ${esc(personName(q.status_by))}` : "";
-  if (q.status === "answered") return `<b>${social ? "댓글완료" : "답변완료"}${by}</b>${doneTime(q.status_changed_at)}`;
+  if (q.status === "answered") return `<b>${social ? "댓글" : "답변"} 완료${by}</b>${doneTime(q.status_changed_at)}`;
   if (q.status === "skipped") return `<b>건너뜀${by}</b>${doneTime(q.status_changed_at)}`;
   // 다른 사람이 이미 열어본 글: 같은 질문에 두 명이 답하지 않도록 표시
-  if (q.status === "opened" && meta.auth && q.status_by && q.status_by !== meta.user.username) {
-    return `<span class="badge busy" title="${esc(personName(q.status_by))} 님이 이 글을 열어봤습니다">${esc(personName(q.status_by))} 확인 중</span>`;
+  if (q.status === "opened" && meta.auth && q.status_by && q.status_by !== myName()) {
+    return `<span class="busy-txt" title="${esc(personName(q.status_by))} 님이 이 글을 열어봤어요">${esc(personName(q.status_by))} 확인 중</span>`;
   }
+  if (q.status === "opened") return "<span>열어봄</span>";
   return "";
 }
 
-function answerBadge(q) {
-  const ans = q.answer_count;
-  if (ans === 0) return `<span class="badge zero" title="아직 답변이 없어요 — 첫 답변이 가장 잘 보입니다">답변 0</span>`;
-  if (ans != null) return `<span class="badge ${ans >= 5 ? "many" : ""}">답변 ${ans}</span>`;
-  return `<span class="badge" title="상세 정보를 아직 못 가져왔습니다">답변 ?</span>`;
+const isRecent = (q, hours) => q.status === "new" && q.first_seen && (Date.now() - new Date(q.first_seen).getTime()) < hours * 3600 * 1000;
+
+function rowHtml(q) {
+  const { p, lowProduct } = itemInfo(q);
+  const done = q.status === "answered" || q.status === "skipped";
+  const time = q.asked_at ? relTime(q.asked_at) : `수집 ${relTime(q.first_seen)}`;
+  return `
+  <button type="button" class="row ${q.id === selectedId ? "sel" : ""} ${q.status === "opened" ? "opened" : ""} ${done ? "done" : ""} ${!q.product ? "low" : ""}" data-id="${esc(q.id)}">
+    <span class="r-title">${esc(q.title)}</span>
+    <span class="r-meta">${productDot(p, lowProduct)}${answerText(q)}<span>${time}</span>${isRecent(q, 3) ? '<span class="new-txt">새 글</span>' : ""}${statusLabel(q)}</span>
+  </button>`;
+}
+
+// 쓰레드는 제목이 없으니 첫 줄을 제목처럼
+function socialTitleBody(q) {
+  let title = q.title, body = q.body || "";
+  if (q.platform !== "youtube") {
+    const i = body.indexOf("\n");
+    title = i >= 0 ? body.slice(0, i) : body;
+    body = i >= 0 ? body.slice(i + 1) : "";
+    if (title.length > 90) { body = title.slice(90) + (body ? "\n" + body : ""); title = title.slice(0, 90) + "…"; }
+    if (q.platform === "cafe" && q.title) { title = q.title; body = q.body || ""; }
+  }
+  return { title: title || "(내용 없음)", body: body.trim() };
+}
+
+function socialRowHtml(q) {
+  const { p, lowProduct } = itemInfo(q);
+  const yt = q.platform === "youtube";
+  const done = q.status === "answered" || q.status === "skipped";
+  const { title } = socialTitleBody(q);
+  const stats = yt ? [
+    `<span title="조회수 ${q.views == null ? "?" : num(q.views)}회">조회 ${compactNum(q.views)}</span>`,
+    q.comments != null ? `<span class="${q.comments < 5 ? "zero" : ""}" title="댓글 수">댓글 ${compactNum(q.comments)}</span>` : "",
+  ].join("") : "";
+  const thumb = yt && q.thumbnail ? `<span class="thumb"><img src="${esc(q.thumbnail)}" alt="" loading="lazy">${q.duration ? `<span class="dur">${durationText(q.duration)}</span>` : ""}</span>` : "";
+  return `
+  <button type="button" class="row ${thumb ? "has-thumb" : ""} ${q.id === selectedId ? "sel" : ""} ${q.status === "opened" ? "opened" : ""} ${done ? "done" : ""} ${!q.product ? "low" : ""}" data-id="${esc(q.id)}">
+    ${thumb}
+    <span class="r-main">
+      <span class="r-title">${q.is_short ? '<span class="short-tag">숏츠</span>' : ""}${esc(title)}</span>
+      <span class="r-meta">${productDot(p, lowProduct)}${stats}${q.author ? `<span>${q.platform === "threads" ? "@" : ""}${esc(q.author)}</span>` : ""}<span>${q.published_at ? relTime(q.published_at) : `수집 ${relTime(q.first_seen)}`}</span>${isRecent(q, 6) ? '<span class="new-txt">새 글</span>' : ""}${statusLabel(q, true)}</span>
+    </span>
+  </button>`;
+}
+
+// ---------------------------------------------------------------- 상위노출: 검색어별 묶음
+function bestRank(q) {
+  let best = null;
+  for (const s of meta.exposure.sources) {
+    const r = q.ranks?.[s.id];
+    if (r != null && (!best || r < best.rank)) best = { rank: r, src: s };
+  }
+  return best;
+}
+
+function rankChange(q, srcId) {
+  if (!q.prev_ranks || !(srcId in q.prev_ranks)) return "";
+  const prev = q.prev_ranks[srcId], rank = q.ranks[srcId];
+  if (prev == null) return ' <span class="rk-new">새로 뜸</span>';
+  if (prev > rank) return ` <span class="rk-up">▲${prev - rank}</span>`;
+  if (prev < rank) return ` <span class="rk-down">▼${rank - prev}</span>`;
+  return "";
+}
+
+function xStateHtml(it) {
+  const by = meta.auth && it.status_by ? ` · ${esc(personName(it.status_by))}` : "";
+  if (it.status === "answered") return `<span class="r-state muted">완료${by}</span>`;
+  if (it.status === "skipped") return `<span class="r-state muted">건너뜀${by}</span>`;
+  if (it.status === "opened" && meta.auth && it.status_by && it.status_by !== myName()) return `<span class="r-state muted busy-txt">${esc(personName(it.status_by))} 확인 중</span>`;
+  if (it.status === "opened") return `<span class="r-state muted">열어봄</span>`;
+  return `<span class="r-state">답할 수 있어요</span>`;
+}
+
+function xrowHtml(q, extra) {
+  const it = itemById(q.doc_id) || q;
+  const best = bestRank(q);
+  const done = it.status === "answered" || it.status === "skipped";
+  const bits = [
+    best ? `${esc(best.src.name)}${rankChange(q, best.src.id)}` : "",
+    `답변 ${q.answer_count ?? "?"}`,
+    q.asked_at ? `${shortDate(q.asked_at)} 작성` : "",
+    q.views != null ? `조회 ${num(q.views)}` : "",
+    extra || "",
+  ].filter(Boolean);
+  return `
+  <button type="button" class="row xrow ${done ? "done" : ""} ${q.doc_id === selectedId ? "sel" : ""}" data-id="${esc(q.doc_id)}">
+    <span class="rank-num" title="${best ? `${esc(best.src.name)}에서 위에서 ${best.rank}번째` : ""}">${best ? best.rank : "-"}</span>
+    <span class="r-main"><span class="r-title">${esc(q.title)}</span><span class="r-meta">${bits.map((b) => `<span>${b}</span>`).join("")}</span></span>
+    ${xStateHtml(it)}
+  </button>`;
+}
+
+function exposureListHtml() {
+  if (!exposureGroups || !exposureGroups.length) return "";
+  const groups = exposureGroups.filter((g) => !state.product || g.product === state.product);
+  const keep = (q) => !state.expUnanswered || isTodo(itemById(q.doc_id) || q);
+  if (state.expMode === "views") {
+    const posts = [];
+    const seen = new Set();
+    for (const g of groups) for (const q of g.posts) if (!seen.has(q.doc_id) && keep(q)) { seen.add(q.doc_id); posts.push(q); }
+    posts.sort((a, b) => (b.views ?? -1) - (a.views ?? -1));
+    const top = posts.slice(0, 300);
+    if (!top.length) return `<div class="empty"><div class="big">🎉 상위노출 글을 다 끝냈어요</div></div>`;
+    return `<p class="flat-note">검색어 ${groups.length}개에서 찾은 글 ${num(posts.length)}개 · 조회수 높은 순${posts.length > 300 ? " (위 300개)" : ""}</p>`
+      + `<div class="rows">${top.map((q) => {
+        const kws = itemById(q.doc_id)?.keywords || [];
+        return xrowHtml(q, `<span class="kw-chip">검색어 ${esc(kws.slice(0, 2).join(", "))}${kws.length > 2 ? ` 외 ${kws.length - 2}개` : ""}</span>`);
+      }).join("")}</div>`;
+  }
+  const visible = [], rest = [];
+  for (const g of groups) {
+    const posts = g.posts.filter(keep);
+    (posts.length ? visible : rest).push({ g, posts });
+  }
+  let html = visible.map(({ g, posts }) => groupHtml(g, posts)).join("");
+  if (!visible.length) html = `<div class="empty"><div class="big">🎉 상위노출 글을 다 끝냈어요</div><span class="muted">새 글은 다음 확인 때 다시 찾아와요.</span></div>`;
+  if (rest.length) {
+    html += `<details class="kw-rest"><summary>${state.expUnanswered ? "글이 없거나 다 끝낸" : "지금 위에 뜨는 지식iN 글이 없는"} 검색어 ${num(rest.length)}개</summary><p>`
+      + rest.map(({ g }) => `<a href="https://search.naver.com/search.naver?query=${encodeURIComponent(g.keyword)}" target="_blank" rel="noopener">${esc(g.keyword)}</a>`).join(" · ")
+      + "</p></details>";
+  }
+  return html;
+}
+
+function groupHtml(g, posts) {
+  const p = productById(g.product);
+  const all = g.posts.map((q) => itemById(q.doc_id) || q);
+  const done = all.filter((q) => q.status === "answered").length;
+  const pct = all.length ? Math.round((done / all.length) * 100) : 0;
+  const errs = meta.exposure.sources.filter((s) => g.sources?.[s.id]?.error)
+    .map((s) => `<span class="src err" title="${esc(g.sources[s.id].error)}">${esc(s.name)} 오류</span>`).join("");
+  return `
+  <section class="kw-group">
+    <header class="kw-head">
+      <h2><a href="https://search.naver.com/search.naver?query=${encodeURIComponent(g.keyword)}" target="_blank" rel="noopener" title="네이버에서 직접 검색해 보기">${esc(g.keyword)}</a></h2>
+      ${p && !state.product ? `<span class="pdot" style="--c:${esc(p.color)}">${esc(p.name)}</span>` : ""}
+      ${g.hanja ? '<span class="tag" title="[검색어 관리] > 한자 검색어 (통합검색에서 돌아가며 확인)">한자</span>' : ""}
+      <span class="where">· ${relTime(g.checked_at)} 확인</span>${errs}
+      <span class="kw-mine" title="이 검색어로 위에 뜨는 글 중 우리가 답변한 글">내 답변 <span class="bar" style="--p:${pct}%"><i></i></span><b>${done}</b> / ${all.length}</span>
+    </header>
+    ${posts.map((q) => xrowHtml(q)).join("")}
+  </section>`;
+}
+
+// ---------------------------------------------------------------- 오른쪽 작업 칸
+function openWork(id, { show = false } = {}) {
+  const q = itemById(id);
+  if (!q) return;
+  selectedId = id;
+  markSelected();
+  const work = $("#work");
+  work.innerHTML = workHtml(q);
+  work.scrollTop = 0;
+  if (show && !isWide()) document.body.classList.add("working");
+}
+
+function closeSheet() {
+  document.body.classList.remove("working");
 }
 
 function cardData(q) {
   return `data-status="${esc(q.status)}" data-has-draft="${(q.draft || "").trim() ? 1 : 0}"`;
 }
 
-// 카드 버튼: 지금 할 단계 하나만 크게 (① AI 초안 → ② 복사하고 열기 → ③ 달았어요)
-function actionsHtml(q, social) {
+function workHtml(q) {
+  const social = q.kind === "social";
+  const exp = state.view === "exposure";
+  const yt = q.platform === "youtube";
   const noun = social ? "댓글" : "답변";
-  if (q.status !== "new" && q.status !== "opened") {
-    return `<button class="btn" data-act="opened">↩ 할 일로 되돌리기</button>`;
+  const what = social ? (yt ? "영상" : "글") : "질문";
+  const { p, lowProduct, terms, cats, others } = itemInfo(q);
+  const ids = rowIds();
+  const pos = ids.indexOf(q.id);
+  const done = q.status === "answered" || q.status === "skipped";
+  let title = q.title, body = q.body || q.snippet || "";
+  if (social) ({ title, body } = socialTitleBody(q));
+
+  // 위 한 줄: 제품 · #주제 · 오른쪽에 조회·시각
+  const right = [];
+  if (yt) right.push(`조회 ${compactNum(q.views)}`);
+  else if (q.views != null) right.push(`조회 ${num(q.views)}`);
+  if (q.reward) right.push(`내공 ${q.reward}`);
+  right.push(q.asked_at ? `${relTime(q.asked_at)} 작성` : q.published_at ? relTime(q.published_at) : `수집 ${relTime(q.first_seen)}`);
+  const pName = p ? `<span class="pdot" style="--c:${esc(p.color)}">${esc(p.name)}</span>`
+    : `<span class="pdot" style="${lowProduct ? `--c:${esc(lowProduct.color)}` : ""}">관련도 낮음${lowProduct ? " · " + esc(lowProduct.name) : ""}</span>`;
+
+  // 더 알아둘 것
+  const facts = [];
+  if (exp) {
+    const ranks = meta.exposure.sources.filter((s) => q.ranks?.[s.id] != null)
+      .map((s) => `${esc(s.name)} <b>${q.ranks[s.id]}위</b>${rankChange(q, s.id)}`);
+    if (ranks.length) facts.push(ranks.join(" · "));
+    if (q.keywords?.length) facts.push(`검색어 ${esc(q.keywords.join(", "))}`);
+    if (q.views_per_day != null) facts.push(`${q.views_per_day_kind === "recent" ? "최근 하루" : "하루 평균"} 조회 +${num(Math.round(q.views_per_day))}`);
   }
+  if (social) {
+    if (q.author) facts.push(q.author_url ? `<a href="${esc(q.author_url)}" target="_blank" rel="noopener">${q.platform === "threads" ? "@" : ""}${esc(q.author)}</a>` : esc(q.author));
+    if (yt && q.comments != null) facts.push(`댓글 ${compactNum(q.comments)}`);
+    if (yt && q.likes != null) facts.push(`♥ ${compactNum(q.likes)}`);
+  }
+  if (others.length) facts.push(`${esc(others.join(", "))}에도 해당`);
+
+  // 지금 달면 어떤지 (행동을 돕는 한 줄)
+  let hint = "";
+  if (!social && q.answer_count === 0) hint = '<p class="hint good">아직 답변이 없어요 — 먼저 달면 맨 위에 보여요</p>';
+  else if (!social && q.answer_count > 0) hint = `<p class="hint">이미 답변 ${q.answer_count}개 · 좋아요가 많은 답변이 위로 가요</p>`;
+  else if (yt && q.comments != null && q.comments < 5) hint = '<p class="hint good">댓글이 적어요 — 지금 달면 잘 보여요</p>';
+  const busy = q.status === "opened" && meta.auth && q.status_by && q.status_by !== myName()
+    ? `<p class="callout"><b>${esc(personName(q.status_by))}</b>님이 이 ${what}을 열어봤어요. 같은 ${what}에 두 명이 ${noun}을 달지 않게 확인해 주세요.</p>` : "";
+  const low = !q.product ? `<p class="callout">관련도가 낮은 ${what}이에요. 우리 제품과 맞는지 먼저 확인해 주세요.</p>` : "";
+
+  const thumb = yt && q.thumbnail
+    ? `<a class="w-thumb" href="${esc(q.url)}" target="_blank" rel="noopener" data-open><img src="${esc(q.thumbnail)}" alt="">${q.duration ? `<span class="dur">${durationText(q.duration)}</span>` : ""}</a>` : "";
+
+  return `
+  <article class="card work-card" data-id="${esc(q.id)}" data-kind="${q.kind}" ${cardData(q)}>
+    <div class="w-top">
+      <button type="button" class="back" data-act="close">← 목록</button>
+      ${pos >= 0 ? `<span class="muted">${pos + 1} / ${ids.length}</span>` : ""}
+    </div>
+    <div class="w-meta">${pName}${cats.map((c) => `<span>#${esc(c)}</span>`).join("")}<span class="w-right">${right.join(" · ")}</span></div>
+    ${thumb}
+    <h2 class="w-title"><a class="title" href="${esc(q.url)}" target="_blank" rel="noopener" data-open title="누르면 새 창으로 열려요">${q.is_short ? '<span class="short-tag">숏츠</span>' : ""}${esc(title || "(제목 없음)")}<span class="ext">새 창 ↗</span></a></h2>
+    ${facts.length ? `<div class="w-facts">${facts.map((f) => `<span>${f}</span>`).join("")}</div>` : ""}
+    ${body ? `<p class="w-body">${emph(body, terms)}</p>` : ""}
+    ${hint}${busy}${low}
+    ${draftHtml(q, social, what, noun, done)}
+    ${done ? doneHtml(q, noun) : stepsHtml(q, what, noun)}
+  </article>`;
+}
+
+function draftHtml(q, social, what, noun, done) {
+  const ai = meta.ai.enabled;
   const hasDraft = !!(q.draft || "").trim();
-  // 초안 칸이 열려 있으면 그 안의 [복사하고 열기]가 다음 단계 → 여기서는 크게 강조하지 않음
-  if (q.draftOpen) {
-    return `<button class="btn" data-act="answered">✓ ${noun} 달았어요</button>`
-      + `<button class="btn quiet" data-act="draft">초안 접기</button>`
-      + `<button class="linkbtn skip" data-act="skipped">건너뛰기</button>`;
-  }
-  const done = (cls) => `<button class="btn ${cls}" data-act="answered" title="${noun}을 올렸으면 눌러주세요. [작업 결과]에서 노출 여부를 매일 확인합니다">✓ ${noun} 달았어요</button>`;
-  const draftBtn = (cls) => `<button class="btn ${cls}" data-act="draft">${hasDraft ? "초안 보기" : `✨ AI ${noun} 초안`}</button>`;
-  const out = [];
-  if (meta.ai.enabled && q.status !== "opened") out.push(draftBtn("primary"), done(""));
-  else out.push(done("primary"), meta.ai.enabled ? draftBtn("") : "");
-  out.push(`<button class="linkbtn skip" data-act="skipped" title="${noun}을 달지 않을 글 — 목록에서 빠집니다 (되돌리기 가능)">건너뛰기</button>`);
-  return out.join("");
+  const limit = social ? 0 : (productById(q.product)?.max_bytes || 0);
+  if (done && !hasDraft) return "";
+  const head = ai
+    ? `<div class="d-head"><b>AI 초안</b><span class="muted">읽고 고친 뒤 올리세요</span>${hasDraft && !done ? '<button type="button" class="btn small" data-act="regen">다시 쓰기</button>' : ""}</div>`
+    : `<div class="d-head"><b>올릴 ${noun}</b><span class="muted">여기에 쓰면 복사해서 바로 붙여넣을 수 있어요</span></div>`;
+  const make = ai && !hasDraft && !done
+    ? `<div class="d-empty"><button type="button" class="btn primary big" data-act="draft">AI 초안 쓰기</button><span class="muted">10초쯤 걸려요. 아래 칸에 직접 써도 돼요.</span></div>` : "";
+  return `
+    <div class="draft">
+      ${head}${make}
+      <textarea spellcheck="false" aria-label="${ai ? "AI 초안" : `올릴 ${noun}`}" placeholder="여기에 ${noun}을 쓰거나 붙여넣어도 돼요">${esc(q.draft || "")}</textarea>
+      <div class="calc-slot">${social ? "" : calcBoxHtml(q.draft_calc)}</div>
+      ${limit ? `<div class="bytes-box" data-limit="${limit}">${bytesHtml(q.draft, limit)}</div>` : ""}
+    </div>`;
 }
 
-function refreshActions(card) {
-  const box = card.querySelector(".actions");
-  if (!box) return;
-  const q = {
-    status: card.dataset.status, draft: card.dataset.hasDraft === "1" ? "y" : "",
-    draftOpen: card.querySelector(".draft") && !card.querySelector(".draft").hidden,
-  };
-  box.innerHTML = actionsHtml(q, card.dataset.kind === "social");
+// 한 번에 큰 버튼 하나만 초록: 초안 → ① 복사하고 열기 → ② 달았어요
+function stepsHtml(q, what, noun) {
+  const hasDraft = !!(q.draft || "").trim();
+  const mine = q.status === "opened" && (!meta.auth || !q.status_by || q.status_by === myName());
+  const stage = mine ? 2 : (!hasDraft && meta.ai.enabled) ? 0 : 1;
+  return `
+    <div class="steps">
+      <div class="step ${stage <= 1 ? "now" : ""}" data-step="1"><span class="num">1</span>
+        <button type="button" class="btn big grow ${stage === 1 ? "primary" : ""}" data-act="copy-open" data-what="${what}">${hasDraft ? `복사하고 ${what} 열기` : `${what} 열기`}</button>
+        <button type="button" class="btn big" data-act="copy">복사만</button>
+      </div>
+      <div class="step ${stage === 2 ? "now" : ""}" data-step="2"><span class="num">2</span>
+        <button type="button" class="btn big grow ${stage === 2 ? "primary" : "outline"}" data-act="answered" title="${noun}을 올렸으면 눌러 주세요. [작업 결과]에서 계속 보이는지 매일 확인해요">올렸어요 — ${noun} 달았어요</button>
+        <button type="button" class="linkbtn" data-act="skipped" title="${noun}을 달지 않을 글 — 목록에서 빠져요 (되돌리기 가능)">건너뛰기</button>
+      </div>
+      <p class="note">눌러도 10초 안에 되돌릴 수 있어요. 완료하면 다음 ${what}이 바로 열려요.</p>
+    </div>`;
 }
 
-function markOpened(card) {
-  if (card.dataset.status !== "new") return;
-  card.dataset.status = "opened";
-  card.classList.add("opened");
-  refreshActions(card);
+function doneHtml(q, noun) {
+  const by = meta.auth && q.status_by ? ` · ${esc(personName(q.status_by))}` : "";
+  return `
+    <div class="done-box">
+      <span><b>${q.status === "answered" ? `${noun} 완료` : "건너뜀"}</b>${by} ${doneTime(q.status_changed_at)}</span>
+      <button type="button" class="btn" data-act="opened">할 일로 되돌리기</button>
+    </div>`;
 }
 
 // 지식iN 글자 수 세는 방식: 한글 등 2byte, 영문·숫자·공백 1byte, 줄바꿈 2byte
@@ -735,237 +997,206 @@ function calcBoxHtml(calc) {
       <div class="calc-row ${r.kind === "error" ? "err" : ""}"><b>${esc(r.title)}</b>${r.lines.map((l) => `<div>${esc(l)}</div>`).join("")}</div>`).join("");
   return `
       <details class="calc-box" open>
-        <summary>${calc.warning ? "⚠ " : "🧮 "}명연당 계산 결과 ${rows ? `<span class="muted">(초안의 사주·한자 값은 이 결과로 썼어요)</span>` : ""}</summary>
+        <summary>${calc.warning ? "⚠ " : ""}명연당 계산 결과 ${rows ? `<span class="muted">(초안의 사주·한자 값은 이 결과로 썼어요)</span>` : ""}</summary>
         ${calc.warning ? `<p class="calc-warn">${esc(calc.warning)}</p>` : ""}
         ${rows || `<p class="muted">계산한 것이 없어요 (생년월일·한자가 없는 질문)</p>`}
       </details>`;
 }
 
-function draftBoxHtml(q, social) {
-  const what = social ? (q.platform === "youtube" ? "영상" : "글") : "질문";
-  const limit = social ? 0 : (productById(q.product)?.max_bytes || 0);
-  return `
-      <div class="draft" hidden>
-        <textarea spellcheck="false">${esc(q.draft || "")}</textarea>
-        <div class="calc-slot">${social ? "" : calcBoxHtml(q.draft_calc)}</div>
-        <div class="row">
-          <button class="btn primary" data-act="copy-open">📋 복사하고 ${what} 열기</button>
-          <button class="btn" data-act="copy">복사만</button>
-          <button class="btn quiet" data-act="regen">다시 쓰기</button>
-          ${limit ? `<span class="bytes-box" data-limit="${limit}">${bytesHtml(q.draft, limit)}</span>` : ""}
-        </div>
-        <p class="steps"><span>① 내용 확인·수정</span><span>② 복사하고 ${what} 열어 붙여넣고 등록</span><span>③ 돌아와서 <b>✓ ${social ? "댓글" : "답변"} 달았어요</b></span></p>
-      </div>`;
+// ---------------------------------------------------------------- 작업 결과
+function resultBucket(i) {
+  const st = i.check?.state;
+  if (st === "visible") return "visible";
+  if (st === "missing" || st === "gone" || st === "comments_off") return "problem";
+  return "unknown";
 }
 
-// ---------------------------------------------------------------- 유튜브 · 쓰레드
-async function loadSocial() {
-  const view = state.view;
-  const params = new URLSearchParams({
-    platform: view, product: state.product, category: state.category, status: state.sStatus,
-    sort: state[sortKey()],
-    shorts: view === "youtube" ? state.ytKind : "",
-    include_low: state.sLow ? "1" : "", q: state.sQ,
-  });
-  const data = await api("/api/social?" + params);
-  if (state.view !== view) return; // 그사이 다른 탭으로 옮김
-  const list = $("#list");
-  if (!data.items.length) {
-    const name = view === "youtube" ? "영상" : "글";
-    if (!meta.social.platforms[view] && view !== "cafe") list.innerHTML = `<div class="empty">아직 찾아온 ${name}이 없어요.<br><span class="muted">키를 넣으면 여기에 쌓입니다.</span></div>`;
-    else if (state.sStatus === "todo" && !state.sQ) list.innerHTML = `<div class="empty"><div class="big">🎉 할 일을 다 끝냈어요</div><span class="muted">${view === "cafe" ? (meta.cafe.interval_minutes ? `새 글은 ${meta.cafe.interval_minutes}분마다 자동으로 찾아와요.` : "[지금 찾기]를 누르면 새로 찾아옵니다.") : meta.social.interval_hours ? `새 ${name}은 ${meta.social.interval_hours}시간마다 자동으로 찾아와요.` : "[지금 찾기]를 누르면 새로 찾아옵니다."}</span></div>`;
-    else list.innerHTML = `<div class="empty">해당하는 ${name}이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
-    return;
-  }
-  list.innerHTML = data.items.map(socialCardHtml).join("");
+const isDropped = (i) => i.platform === "kin" && i.check?.rank && i.check.prev_rank && i.check.rank > i.check.prev_rank;
+const isLowRank = (i) => i.platform === "kin" && i.check?.state === "visible" && i.check.rank > 3;
+
+function filteredResults(byProduct = true, byState = true) {
+  return (resultItems || []).filter((i) =>
+    (!byProduct || !state.product || i.product === state.product)
+    && (!state.rPlatform || i.platform === state.rPlatform)
+    && (!byState || !state.rState || (state.rState === "dropped" ? isDropped(i) : state.rState === "low" ? isLowRank(i) : resultBucket(i) === state.rState))
+    && (!state.rBy || i.status_by === state.rBy));
 }
 
-function compactNum(n) {
-  if (n == null) return "?";
-  if (n >= 100000000) return `${(n / 100000000).toFixed(1).replace(/\.0$/, "")}억`;
-  if (n >= 10000) return `${(n / 10000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, "")}만`;
-  return num(n);
-}
-
-function durationText(sec) {
-  if (sec == null) return "";
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
-  const mm = h ? String(m).padStart(2, "0") : m;
-  return `${h ? h + ":" : ""}${mm}:${String(s).padStart(2, "0")}`;
-}
-
-function socialCardHtml(q) {
-  const p = productById(q.product);
-  const bestMatch = (q.matches || []).find((m) => m.product_id === q.product) || (q.matches || [])[0] || {};
-  const terms = (q.matches || []).flatMap((m) => m.terms || []);
-  const low = !q.product;
-  const lowProduct = low ? productById(bestMatch.product_id) : null;
-  const color = (p || lowProduct)?.color || "";
-  const yt = q.platform === "youtube";
-  const recent = q.first_seen && (Date.now() - new Date(q.first_seen).getTime()) < 6 * 3600 * 1000;
-  const isNew = q.status === "new" && recent;
-  let title = q.title, body = q.body || "";
-  if (!yt) { // 쓰레드는 제목이 없으니 첫 줄을 제목처럼
-    const i = body.indexOf("\n");
-    title = i >= 0 ? body.slice(0, i) : body;
-    body = i >= 0 ? body.slice(i + 1) : "";
-    if (title.length > 90) { body = title.slice(90) + (body ? "\n" + body : ""); title = title.slice(0, 90) + "…"; }
-  }
-  const cats = (q.categories || []).length ? q.categories : (bestMatch.categories || []);
-  const stats = yt ? [
-    `<span class="badge views" title="조회수 ${q.views == null ? "?" : num(q.views)}회">조회 ${compactNum(q.views)}</span>`,
-    q.comments != null ? `<span class="badge ${q.comments < 5 ? "zero" : ""}" title="댓글 수">댓글 ${compactNum(q.comments)}</span>` : "",
-    q.likes != null ? `<span title="좋아요">♥ ${compactNum(q.likes)}</span>` : "",
-  ].join("") : "";
-  const author = q.author ? (q.author_url ? `<a href="${esc(q.author_url)}" target="_blank" rel="noopener">${q.platform === "threads" ? "@" : q.platform === "cafe" ? "☕ " : ""}${esc(q.author)}</a>` : esc(q.author)) : "";
-  return `
-  <article class="card social ${yt ? "yt" : "th"} ${low ? "low" : ""} ${q.status === "opened" ? "opened" : ""}" data-kind="social" data-id="${esc(q.post_id)}" ${cardData(q)} style="${color ? `--c:${esc(color)}` : ""}">
-    ${yt && q.thumbnail ? `<a class="thumb" href="${esc(q.url)}" target="_blank" rel="noopener" data-open><img src="${esc(q.thumbnail)}" alt="" loading="lazy">${q.duration ? `<span class="dur">${durationText(q.duration)}</span>` : ""}</a>` : ""}
-    <div class="card-main">
-      <a class="title" href="${esc(q.url)}" target="_blank" rel="noopener" data-open title="찾은 검색어: ${esc((q.queries || []).join(", "))} · 누르면 새 창으로 열려요">
-        ${isNew ? '<span class="new-badge">NEW</span>' : ""}${q.is_short ? '<span class="shorts-badge">숏츠</span>' : ""}${highlight(title || "(내용 없음)", terms)}
-      </a>
-      ${body.trim() ? `<p class="snippet">${highlight(body.trim(), terms)}</p>` : ""}
-      <div class="meta">
-        ${stats}
-        ${author ? `<span>${author}</span>` : ""}
-        <span>${q.published_at ? relTime(q.published_at) : `수집 ${relTime(q.first_seen)}`}</span>
-        ${productBadge(p, lowProduct)}
-        ${cats.map((c) => `<span class="cat">#${esc(c)}</span>`).join("")}
-        ${statusLabel(q, true)}
-      </div>
-      ${draftBoxHtml(q, true)}
-    </div>
-    <div class="actions">${actionsHtml(q, true)}</div>
-  </article>`;
-}
-
-// ---------------------------------------------------------------- 상위노출 글
-async function loadExposure() {
-  const data = await api("/api/exposure");
-  exposureGroups = data.groups; // 탭 개수는 전체 기준
+async function loadResults() {
+  const data = await api("/api/results");
+  if (state.view !== "results") return;
+  resultItems = data.items;
   renderTabs();
-  let groups = data.groups.filter((g) => !state.product || g.product === state.product);
-  if (state.expUnanswered) {
-    groups = groups.map((g) => ({ ...g, posts: g.posts.filter((p) => ["new", "opened"].includes(p.status)) }));
+  renderGroupCounts();
+  renderResultsTools();
+  renderResultList();
+}
+
+function renderResultsTools() {
+  if (!resultItems || !meta) return;
+  const base = filteredResults(true, false);
+  const n = { problem: 0, visible: 0, unknown: 0, dropped: 0, low: 0 };
+  base.forEach((i) => { n[resultBucket(i)]++; if (isDropped(i)) n.dropped++; if (isLowRank(i)) n.low++; });
+  for (const k of ["problem", "dropped", "visible", "unknown"]) $(`#r-state [data-n="${k}"]`).textContent = num(n[k]);
+  $("#r-state .kpi.k-bad").classList.toggle("has", n.problem > 0);
+  $('#r-state [data-sub="problem"]').textContent = n.problem ? "삭제·숨김 의심 — 먼저 보세요" : "지금은 없어요";
+  $('#r-state [data-sub="unknown"]').textContent = meta.track.hour < 0 ? "자동 확인 꺼짐" : `다음 확인 ${untilTime(meta.track.next_at) || "-"}`;
+  $$("#r-state .kpi").forEach((b) => {
+    b.classList.toggle("on", b.dataset.v === state.rState);
+    b.setAttribute("aria-pressed", b.dataset.v === state.rState ? "true" : "false");
+  });
+  const label = { problem: "안 보임", dropped: "순서 밀림", visible: "노출 중", unknown: "확인 전", low: "4번째 이하" }[state.rState];
+  $("#results-count").innerHTML = `${num(filteredResults().length)}개 · 최근 완료 순`
+    + (label ? ` · <b>${label}</b>만 보는 중 <button type="button" class="linkish" data-v="">모두 보기</button>` : "");
+  $("#rank-line").innerHTML = kinRankSummary(base, n.low);
+  const sel = $("#r-by");
+  $("#r-by-wrap").hidden = !meta.auth;
+  if (meta.auth && !sel.options.length) {
+    sel.innerHTML = `<option value="">모든 사람</option>` + Object.entries(meta.people || {}).filter(([u]) => u)
+      .map(([u, nm]) => `<option value="${esc(u)}">${esc(nm)}</option>`).join("");
+    sel.value = state.rBy;
   }
-  renderExposure(groups);
 }
 
-function rankBadges(q) {
-  return meta.exposure.sources.map((s) => {
-    const rank = q.ranks?.[s.id];
-    if (rank == null) return "";
-    let change = "";
-    if (q.prev_ranks && s.id in q.prev_ranks) {
-      const prev = q.prev_ranks[s.id];
-      if (prev == null) change = '<em class="rk-new">NEW</em>';
-      else if (prev > rank) change = `<em class="rk-up">▲${prev - rank}</em>`;
-      else if (prev < rank) change = `<em class="rk-down">▼${rank - prev}</em>`;
-    }
-    return `<span class="rank ${rank === 1 ? "top" : ""}">${esc(s.name)} <b>${rank}위</b>${change}</span>`;
-  }).join("");
+function kinRankSummary(list, low) {
+  const ranked = list.filter((i) => i.platform === "kin" && i.check?.state === "visible" && i.check.rank);
+  if (!ranked.length) return "";
+  let first = 0, top3 = 0;
+  for (const i of ranked) { if (i.check.rank === 1) first++; else if (i.check.rank <= 3) top3++; }
+  return `지식iN 답변 순서: 1번째 <b>${first}</b> · 2~3번째 <b>${top3}</b> · `
+    + (low ? `<button type="button" class="linkish" data-v="low" title="4번째 이하로 밀려 있는 답변만 보기">4번째 이하 <b class="bad-txt">${low}</b></button>` : "4번째 이하 <b>0</b>");
 }
 
-function viewsBadges(q) {
-  const out = [];
-  if (q.views != null) out.push(`<span class="badge">조회 ${num(q.views)}</span>`);
-  if (q.views_per_day != null) {
-    const label = q.views_per_day_kind === "recent" ? `최근 하루 +${num(Math.round(q.views_per_day))}` : `하루 평균 ${num(Math.round(q.views_per_day))}`;
-    const hot = q.views_per_day >= 30;
-    out.push(`<span class="badge ${hot ? "hot" : ""}" title="${q.views_per_day_kind === "recent" ? "최근 확인 사이 조회수 증가량" : "작성일 이후 평균 조회수"}">${label}</span>`);
-  }
-  return out.join("");
-}
-
-// 조회수 높은 순: 여러 검색어에서 찾은 같은 글은 하나로 합치고, 조회수가 많은 글부터
-const FLAT_LIMIT = 300;
-function flatExposure(groups) {
-  const byId = new Map();
-  for (const g of groups) {
-    for (const q of g.posts) {
-      const cur = byId.get(q.doc_id);
-      if (cur) cur.keywords.push(g.keyword);
-      else byId.set(q.doc_id, { ...q, keywords: [g.keyword] });
-    }
-  }
-  return [...byId.values()].sort((a, b) => (b.views ?? -1) - (a.views ?? -1)).slice(0, FLAT_LIMIT);
-}
-
-function exposureCardHtml(q) {
-  const p = productById(q.product);
-  const terms = (q.matches || []).flatMap((m) => m.terms || []);
-  const snippet = q.body || q.snippet || "";
-  const time = q.asked_at ? `작성 ${relTime(q.asked_at)}` : "";
-  const done = q.status === "answered" || q.status === "skipped";
-  return `
-  <article class="card exp ${done ? "done" : ""} ${q.status === "opened" ? "opened" : ""}" data-id="${esc(q.doc_id)}" ${cardData(q)} style="${p ? `--c:${esc(p.color)}` : ""}">
-    <div class="card-main">
-      <div class="ranks">${rankBadges(q)}</div>
-      <a class="title" href="${esc(q.url)}" target="_blank" rel="noopener" data-open>${highlight(q.title, terms)}</a>
-      ${snippet ? `<p class="snippet">${highlight(snippet, terms)}</p>` : ""}
-      <div class="meta">
-        ${viewsBadges(q)}
-        ${answerBadge(q)}
-        ${time ? `<span>${time}</span>` : ""}
-        ${statusLabel(q)}
-      </div>
-      ${draftBoxHtml(q)}
-    </div>
-    <div class="actions">${actionsHtml(q)}</div>
-  </article>`;
-}
-
-function renderExposure(groups) {
+function renderResultList() {
   const list = $("#list");
-  if (!meta.exposure.keywords && !meta.exposure.hanja) {
-    const how = meta.user.role === "admin"
-      ? '<a href="/keywords">검색어 관리</a>에서 메인 키워드(예: 건선)를 넣어주세요.'
-      : "관리자에게 메인 키워드 등록을 요청하세요.";
-    list.innerHTML = `<div class="empty">상위노출을 확인할 검색어가 없습니다.<br><span class="muted">${how}</span></div>`;
+  const shown = filteredResults();
+  if (!shown.length) {
+    list.innerHTML = resultItems.length
+      ? `<div class="empty">조건에 맞는 글이 없어요.</div>`
+      : `<div class="empty">아직 완료한 답변·댓글이 없어요.<br><span class="muted">[답변 달았어요]를 누른 글이 여기에 모이고, 매일 계속 보이는지 확인해요.</span></div>`;
     return;
   }
-  if (!groups.length) {
-    list.innerHTML = `<div class="empty">아직 확인 기록이 없습니다.<br><span class="muted">[지금 확인]을 누르면 검색어별로 지금 상위에 노출된 지식iN 글을 찾아옵니다.</span></div>`;
-    return;
+  const more = shown.length - resultLimit;
+  list.innerHTML = `<div class="res-rows">${shown.slice(0, resultLimit).map(resultCardHtml).join("")}</div>`
+    + (more > 0 ? `<p style="text-align:center"><button type="button" class="btn" data-act="more-results">더 보기 (${num(more)}개 남음)</button></p>` : "");
+}
+
+function resultState(i) {
+  const c = i.check;
+  if (!c) {
+    if (i.platform === "cafe") return ["st-none", "자동 확인 안 함", "카페 댓글은 회원만 볼 수 있어서요"];
+    if (i.platform === "threads") return ["st-none", "자동 확인 안 함", "쓰레드는 아직 확인할 수 없어요"];
+    return ["st-none", "확인 전", `다음 확인 ${untilTime(meta.track.next_at) || "-"}`];
   }
-  if (state.expMode === "views") {
-    const posts = flatExposure(groups);
-    list.innerHTML = posts.length
-      ? `<div class="flat-note muted">검색어 ${groups.length}개에서 찾은 글 ${posts.length}개 · 조회수 높은 순${posts.length >= FLAT_LIMIT ? ` (상위 ${FLAT_LIMIT}개)` : ""}</div>`
-        + posts.map((q) => exposureCardHtml(q).replace('<div class="ranks">',
-          `<div class="kw-chips">${q.keywords.slice(0, 4).map((k) => `<span class="kw-chip">🔎 ${esc(k)}</span>`).join("")}${q.keywords.length > 4 ? `<span class="muted">외 ${q.keywords.length - 4}개</span>` : ""}</div><div class="ranks">`)).join("")
-      : `<div class="empty">${state.expUnanswered ? "남은 글이 없습니다 (모두 처리함)" : "아직 찾은 글이 없습니다"}</div>`;
-    return;
+  if (c.state === "visible") {
+    const sub = [];
+    if (i.platform === "kin" && c.rank) sub.push(`답변 ${c.rank}번째${c.total ? ` / ${c.total}개` : ""}`);
+    else if (c.rank) sub.push(`인기 댓글 ${c.rank}위`);
+    if (c.visible_days > 1) sub.push(`${c.visible_days}일째`);
+    return ["st-ok", c.adopted ? "채택됨 · 노출 중" : "노출 중", sub.join(" · ")];
   }
-  list.innerHTML = groups.map((g) => {
-    const p = productById(g.product);
-    const srcs = meta.exposure.sources.map((s) => {
-      const info = g.sources[s.id];
-      if (!info) return "";
-      if (info.error) return `<span class="src err" title="${esc(info.error)}">${esc(s.name)} 오류</span>`;
-      return `<span class="src">${esc(s.name)} ${info.count}개</span>`;
-    }).join("");
-    const body = g.posts.length
-      ? g.posts.map(exposureCardHtml).join("")
-      : `<div class="empty small">${state.expUnanswered ? "남은 글이 없습니다 (모두 처리함)" : "지금 이 검색어로 노출되는 지식iN 글이 없습니다"}</div>`;
-    return `
-    <section class="kw-group" style="${p ? `--c:${esc(p.color)}` : ""}">
-      <header class="kw-head">
-        <h3><a href="https://search.naver.com/search.naver?query=${encodeURIComponent(g.keyword)}" target="_blank" rel="noopener" title="네이버에서 직접 검색해 보기">${esc(g.keyword)}</a></h3>
-        ${p && !state.product ? `<span class="badge product">${esc(p.name)}</span>` : ""}
-        ${g.hanja ? '<span class="badge" title="[검색어 관리] > 한자 검색어 (통합검색에서 돌아가며 확인)">한자</span>' : ""}
-        <span class="muted">확인 ${relTime(g.checked_at)}</span>
-        <span class="srcs">${srcs}</span>
-      </header>
-      ${body}
-    </section>`;
-  }).join("");
+  if (c.state === "missing") return ["st-bad", "안 보임", i.platform === "kin" ? "질문에 내 답변이 없어요 · 삭제·숨김 의심" : "공개 댓글에 없어요 · 삭제·숨김 의심"];
+  if (c.state === "gone") return ["st-bad", "원글 삭제됨", ""];
+  if (c.state === "comments_off") return ["st-bad", "댓글 막힘", ""];
+  if (c.state === "no_text") return ["st-none", "확인 불가", "올린 내용이 있어야 찾을 수 있어요"];
+  return ["st-none", esc(c.state), ""];
+}
+
+// 지식iN: 지난 확인보다 밀렸는지 + 좋아요
+function resultDetail(i) {
+  const c = i.check;
+  const out = [];
+  if (!c) return out;
+  if (c.state === "visible") {
+    if (i.platform === "kin") {
+      if (c.prev_rank && c.rank > c.prev_rank) out.push(`<b class="bad-txt" title="지난 확인 ${c.prev_rank}번째">▼ ${c.rank - c.prev_rank}칸 밀림</b>`);
+      else if (c.prev_rank && c.rank < c.prev_rank) out.push(`<b class="ok-txt" title="지난 확인 ${c.prev_rank}번째">▲ ${c.prev_rank - c.rank}칸 올라감</b>`);
+      if (c.likes != null || c.top_likes != null) {
+        const behind = c.likes != null && c.top_likes != null && c.top_likes > c.likes;
+        out.push(`<span class="${behind ? "bad-txt" : ""}" title="좋아요가 다른 답변 최고보다 적으면 그 답변이 위에 있어요">내 좋아요 ${c.likes ?? "?"}${c.top_likes != null ? ` · 다른 답변 최고 ${c.top_likes}` : ""}</span>`);
+      }
+    } else {
+      if (c.likes != null) out.push(`<span title="내 댓글 좋아요">♥ ${compactNum(c.likes)}</span>`);
+    }
+    if (c.replies) out.push(`<span title="내 댓글에 달린 답글">답글 ${c.replies}</span>`);
+    if (c.note) out.push(`<span>${esc(c.note)}</span>`);
+  }
+  if (c.state !== "visible" && c.prev_state === "visible") out.push(`<b class="bad-txt">지난 확인까지는 보였음</b>`);
+  out.push(`<span>${relTime(c.checked_at)} 확인</span>`);
+  return out;
+}
+
+function resultCardHtml(i) {
+  // 수집을 멈춘 제품의 예전 작업도 제품 이름을 보여줌
+  const p = productById(i.product) || (meta.paused_products || []).find((x) => x.id === i.product);
+  const ch = { kin: "지식iN", youtube: "유튜브", threads: "쓰레드", cafe: "카페" }[i.platform] || i.platform;
+  const noun = i.platform === "kin" ? "답변" : "댓글";
+  const by = meta.auth && i.status_by ? `<span>${esc(personName(i.status_by))}</span>` : "";
+  const [cls, label, sub] = resultState(i);
+  const detail = resultDetail(i);
+  const hasText = !!(i.draft || "").trim();
+  const noText = i.check?.state === "no_text" || (!i.check && !hasText && i.platform !== "threads");
+  const exp = i.exposure ? `<span title="[상위노출 글] 검색어 중 가장 높은 순위">검색 '${esc(i.exposure.keyword)}' ${i.exposure.rank}위</span>` : "";
+  return `
+  <article class="card result ${resultBucket(i)}" data-kind="${i.platform === "kin" ? "question" : "social"}" data-id="${esc(i.item_id)}">
+    <div class="res-line">
+      <span class="ch">${ch}</span>
+      <div class="res-main">
+        <a class="title" href="${esc(i.url)}" target="_blank" rel="noopener">${i.is_short ? '<span class="short-tag">숏츠</span>' : ""}${esc(i.title || "(제목 없음)")}</a>
+        <div class="meta">${p ? `<span class="pdot" style="--c:${esc(p.color)}">${esc(p.name)}</span>` : ""}${by}<span>${doneTime(i.status_changed_at)} 완료</span>${exp}</div>
+        ${detail.length ? `<div class="meta">${detail.join("")}</div>` : ""}
+      </div>
+      <div class="res-state"><b class="${cls}">${label}</b>${sub ? `<span class="sub">${sub}</span>` : ""}</div>
+    </div>
+    ${noText || hasText ? `<div class="res-more"><button type="button" class="linkish" data-act="toggle-text">${noText ? "올린 내용 넣기 — 넣으면 더 정확히 찾아요" : "올린 내용 보기·고치기"}</button></div>` : ""}
+    <div class="paste" hidden>
+      <label>올린 내용을 붙여넣으면 이 내용으로 내 ${noun}을 찾아요
+        <textarea spellcheck="false" placeholder="실제로 올린 ${noun}을 붙여넣으세요">${esc(i.draft || "")}</textarea>
+      </label>
+      <div class="row-btns"><button type="button" class="btn small primary" data-act="save-text">저장</button><button type="button" class="btn small" data-act="toggle-text">접기</button></div>
+    </div>
+  </article>`;
 }
 
 // ---------------------------------------------------------------- 동작
+function setRowsStatus(id) {
+  // 목록 줄만 다시 그림 (작업 칸은 그대로)
+  renderList({ keep: true });
+  markSelected();
+  if (state.view === "exposure") renderTabs();
+}
+
+function markOpened(card) {
+  const q = itemById(card.dataset.id);
+  if (!q || q.status !== "new") return;
+  q.status = "opened";
+  q.status_by = myName();
+  card.dataset.status = "opened";
+  card.querySelector('[data-step="1"]')?.classList.remove("now");
+  card.querySelector('[data-step="2"]')?.classList.add("now");
+  card.querySelector('[data-act="copy-open"]')?.classList.remove("primary");
+  const ans = card.querySelector('[data-act="answered"]');
+  if (ans) { ans.classList.remove("outline"); ans.classList.add("primary"); }
+  setRowsStatus(q.id);
+}
+
+function listStatus() {
+  if (state.view === "exposure") return state.expUnanswered ? "todo" : "all";
+  return isSocial() ? state.sStatus : state.status;
+}
+
+// 다음에 열 글: 목록에서 바로 아래 → 없으면 위쪽
+function nextId(id, pred) {
+  const ids = rowIds();
+  const i = ids.indexOf(id);
+  const order = i < 0 ? ids : ids.slice(i + 1).concat(ids.slice(0, i).reverse());
+  return order.find((x) => x !== id && pred(itemById(x)));
+}
+
 async function setStatus(card, status) {
   const id = card.dataset.id;
+  const q = itemById(id);
+  const path = itemPath(card, "/status");
   const body = { status };
   const ta = card.querySelector(".draft textarea");
   if (ta && ta.value.trim()) {
@@ -975,69 +1206,63 @@ async function setStatus(card, status) {
   }
   const prev = card.dataset.status === "opened" ? "opened" : "new";
   const nth = myToday() + 1;
-  await api(itemPath(card, "/status"), body);
+  await api(path, body);
   const noun = card.dataset.kind === "social" ? "댓글" : "답변";
+  const finishing = status === "answered" || status === "skipped";
   // 완료·건너뛰기는 [되돌리기]로 바로 취소할 수 있게
-  const undo = status === "answered" || status === "skipped"
+  const undo = finishing
     ? async () => {
-      await api(itemPath(card, "/status"), { status: prev });
-      toast("되돌렸어요. 다시 할 일에 있습니다");
+      await api(path, { status: prev });
+      toast("되돌렸어요. 다시 할 일에 있어요");
+      selectedId = id;
       await loadMeta();
       await loadList();
     }
     : null;
-  const msg = status === "answered" ? `✓ ${noun} 완료 — 오늘 ${nth}건째예요. 내일 아침 노출 여부를 확인할게요`
-    : status === "skipped" ? "건너뛰었어요" : "할 일로 되돌렸어요";
-  toast(msg, undo);
-  if (state.view === "exposure") {
-    // 같은 글이 여러 검색어에 걸쳐 있을 수 있으니 목록을 다시 그림
-    loadMeta();
-    return loadExposure();
+  toast(status === "answered" ? `${noun} 완료 — 오늘 ${nth}개째예요. 계속 보이는지 매일 확인할게요`
+    : status === "skipped" ? "건너뛰었어요" : "할 일로 되돌렸어요", undo);
+
+  const ls = listStatus();
+  const next = finishing ? nextId(id, isTodo) : nextId(id, () => true);
+  if (q) {
+    q.status = status;
+    q.status_by = myName();
+    q.status_changed_at = new Date().toISOString();
+    if (body.draft) q.draft = body.draft;
   }
-  const listStatus = isSocial() ? state.sStatus : state.status;
-  if (status === "opened" && listStatus === "todo") {
-    markOpened(card);
-  } else if (listStatus !== "all") {
-    card.classList.add("leaving");
-    setTimeout(() => card.remove(), 180);
-  } else {
-    card.dataset.status = status;
-    refreshActions(card);
-  }
+  const leaves = finishing ? ls === "todo" : ls !== "todo" && ls !== "all";
+  if (leaves) items = items.filter((i) => i.id !== id);
+  renderList({ keep: true });
+  if (state.view === "exposure") { renderTabs(); renderGroupCounts(); }
+  if (finishing && next) openWork(next, { show: true });
+  else if (!leaves) openWork(id);
+  else if (next) openWork(next, { show: true });
+  else { selectedId = null; $("#work").innerHTML = ""; closeSheet(); }
   loadMeta();
 }
 
-async function draft(card, btn, regen) {
-  const box = card.querySelector(".draft");
-  const ta = box.querySelector("textarea");
-  if (!regen && ta.value.trim()) {
-    box.hidden = !box.hidden;
-    refreshActions(card);
-    return;
-  }
+function myToday() {
+  return (meta.answer_stats.find((s) => s.username === myName()) || {}).today || 0;
+}
+
+async function draft(card, btn) {
+  const id = card.dataset.id;
+  const q = itemById(id);
   const label = btn.textContent;
-  let ok = false;
   btn.disabled = true;
-  btn.textContent = "작성 중…";
+  btn.textContent = "쓰는 중…";
   try {
     // 질문이 여러 제품에 걸려 있으면 지금 보고 있는 제품 탭 기준으로 초안을 쓴다
     const data = await api(itemPath(card, "/draft"), card.dataset.kind === "social" ? {} : { product: state.product || "" });
-    ta.value = data.draft;
-    const slot = box.querySelector(".calc-slot");
-    if (slot) slot.innerHTML = calcBoxHtml(data.calc);
-    box.hidden = false;
-    refreshBytes(card);
-    ok = true;
+    if (q) { q.draft = data.draft; q.draft_calc = data.calc; }
+    if (selectedId === id && q) {
+      openWork(id);
+      $("#work .draft textarea")?.focus();
+    }
   } catch (e) {
     toast(e.message);
-  } finally {
     btn.disabled = false;
     btn.textContent = label;
-    if (ok) {
-      card.dataset.hasDraft = "1";
-      refreshActions(card);
-      ta.focus();
-    }
   }
 }
 
@@ -1055,15 +1280,20 @@ function saveDraftSoon(card, delay = 1500) {
 
 function refreshBytes(card) {
   const box = card.querySelector(".bytes-box");
-  if (box) box.innerHTML = bytesHtml(card.querySelector(".draft textarea").value, Number(box.dataset.limit));
+  const text = card.querySelector(".draft textarea").value;
+  if (box) box.innerHTML = bytesHtml(text, Number(box.dataset.limit));
+  const open = card.querySelector('[data-act="copy-open"]');
+  if (open) open.textContent = text.trim() ? `복사하고 ${open.dataset.what} 열기` : `${open.dataset.what} 열기`;
 }
 
 document.addEventListener("input", (ev) => {
-  const ta = ev.target.closest(".draft textarea");
-  if (ta) {
-    saveDraftSoon(ta.closest(".card"));
-    refreshBytes(ta.closest(".card"));
-  }
+  const ta = ev.target.closest(".work-card .draft textarea");
+  if (!ta) return;
+  const card = ta.closest(".card");
+  const q = itemById(card.dataset.id);
+  if (q) q.draft = ta.value; // 작업 칸을 다시 그려도 쓴 내용이 남게
+  saveDraftSoon(card);
+  refreshBytes(card);
 });
 
 async function copyText(text) {
@@ -1079,58 +1309,79 @@ async function copyText(text) {
   }
 }
 
+function setResultState(v) {
+  state.rState = v === state.rState ? "" : v;
+  resultLimit = 200;
+  saveFilters();
+  renderResultsTools();
+  renderResultList();
+}
+
 document.addEventListener("click", async (ev) => {
+  // 열린 [보기 설정]은 바깥을 누르면 닫힘
+  $$("details.more[open]").forEach((d) => { if (!d.contains(ev.target)) d.open = false; });
   const close = ev.target.closest("[data-dismiss]");
   if (close) {
     dismiss(close.dataset.dismiss);
     close.closest(".notice")?.remove();
     return;
   }
-  // 관리 메뉴는 바깥을 누르면 닫힘
-  const menu = $("#menu");
-  if (menu && menu.open && !ev.target.closest("#menu")) menu.open = false;
-  const view = ev.target.closest(".view, .subview");
-  if (view) {
-    const next = view.dataset.view || (view.dataset.group === "kin" ? state.kinView : view.dataset.group);
-    if (next === state.view) return;
-    state.view = next;
-    if (groupOf(next) === "kin") state.kinView = next;
-    saveFilters(); renderViews(); renderTabs(); renderChips(); renderNotice(); renderSocialBar();
-    $("#list").innerHTML = "";
-    loadList();
+  const row = ev.target.closest("#list .row[data-id]");
+  if (row) {
+    openWork(row.dataset.id, { show: true });
     return;
   }
-  const tab = ev.target.closest(".tab");
+  const tab = ev.target.closest("#tabs .tab");
   if (tab) {
     state.product = tab.dataset.product;
     state.category = "";
-    saveFilters(); renderTabs(); renderChips(); loadList();
+    selectedId = null;
+    resultLimit = 200;
+    saveFilters(); renderTabs(); renderChips();
+    if (state.view === "results" && resultItems) { renderResultsTools(); renderResultList(); return; }
+    if (state.view === "exposure" && exposureGroups) { renderList(); return; }
+    loadList();
     return;
   }
-  const chip = ev.target.closest(".chip");
+  const chip = ev.target.closest("#chips .chip");
   if (chip) {
     state.category = chip.dataset.category;
+    selectedId = null;
     saveFilters(); renderChips(); loadList();
+    return;
+  }
+  const kpi = ev.target.closest("#results-toolbar [data-v]");
+  if (kpi) { setResultState(kpi.dataset.v); return; }
+  if (ev.target.closest('[data-act="more-results"]')) {
+    resultLimit += 200;
+    renderResultList();
     return;
   }
   const card = ev.target.closest(".card");
   if (!card) return;
   if (card.classList.contains("result")) {
     const act = ev.target.closest("[data-act]")?.dataset.act;
-    if (act === "toggle-text") card.querySelector(".draft").hidden = !card.querySelector(".draft").hidden;
+    if (act === "toggle-text") {
+      const box = card.querySelector(".paste");
+      box.hidden = !box.hidden;
+      if (!box.hidden) box.querySelector("textarea").focus();
+    }
     if (act === "save-text") {
-      const text = card.querySelector(".draft textarea").value;
+      const text = card.querySelector(".paste textarea").value;
       if (!text.trim()) return toast("내용을 붙여넣어 주세요");
       try {
         await api(itemPath(card, "/draft/save"), { draft: text });
-        toast("저장했습니다. 다음 확인 때 이 내용으로 찾습니다");
+        const it = (resultItems || []).find((x) => x.item_id === card.dataset.id);
+        if (it) it.draft = text;
+        card.querySelector(".paste").hidden = true;
+        toast("저장했어요. 다음 확인 때 이 내용으로 찾아요");
       } catch (e) { toast(e.message); }
     }
     return;
   }
   if (ev.target.closest("[data-open]")) {
-    const todo = state.view === "exposure" ? !card.classList.contains("done") : (isSocial() ? state.sStatus : state.status) === "todo";
-    if (!card.classList.contains("opened") && todo) {
+    const q = itemById(card.dataset.id);
+    if (q && q.status === "new") {
       api(itemPath(card, "/status"), { status: "opened" }).then(() => markOpened(card)).catch(() => {});
     }
     return; // 링크는 새 탭으로 열림
@@ -1139,80 +1390,48 @@ document.addEventListener("click", async (ev) => {
   if (!btn) return;
   const act = btn.dataset.act;
   try {
-    if (act === "answered" || act === "skipped" || act === "opened") await setStatus(card, act);
-    else if (act === "draft") await draft(card, btn, false);
-    else if (act === "regen") await draft(card, btn, true);
+    if (act === "close") closeSheet();
+    else if (act === "answered" || act === "skipped" || act === "opened") {
+      btn.disabled = true;
+      await setStatus(card, act);
+    } else if (act === "draft" || act === "regen") await draft(card, btn);
     else if (act === "copy" || act === "copy-open") {
-      saveDraftSoon(card, 0);
-      await copyText(card.querySelector(".draft textarea").value);
+      const text = card.querySelector(".draft textarea")?.value || "";
       const noun = card.dataset.kind === "social" ? "댓글" : "답변";
-      if (act === "copy-open") {
-        window.open(card.querySelector(".title").href, "_blank", "noopener");
-        toast(`복사했어요. 새 창에 붙여넣고 등록한 뒤, 여기서 [✓ ${noun} 달았어요]를 눌러주세요`);
-        if (state.view === "exposure" || (isSocial() ? state.sStatus : state.status) === "todo") {
-          api(itemPath(card, "/status"), { status: "opened" }).then(() => markOpened(card)).catch(() => {});
-        }
-      } else {
-        toast("복사했어요");
+      if (text.trim()) {
+        saveDraftSoon(card, 0);
+        await copyText(text);
+      }
+      if (act === "copy") {
+        toast(text.trim() ? "복사했어요" : "복사할 내용이 없어요");
+        return;
+      }
+      window.open(card.querySelector(".title").href, "_blank", "noopener");
+      toast(text.trim() ? `복사했어요. 새 창에 붙여넣고 등록한 뒤, 여기서 [${noun} 달았어요]를 눌러 주세요`
+        : `새 창에서 ${noun}을 달고, 여기서 [${noun} 달았어요]를 눌러 주세요`);
+      const q = itemById(card.dataset.id);
+      if (q && q.status === "new") {
+        api(itemPath(card, "/status"), { status: "opened" }).then(() => markOpened(card)).catch(() => {});
       }
     }
   } catch (e) {
+    btn.disabled = false;
     toast(e.message);
   }
 });
 
-$("#collect-btn").addEventListener("click", async () => {
-  try {
-    const r = await api("/api/collect", {});
-    toast(r.started ? (meta.running ? "지금 작업이 끝나면 이어서 수집합니다" : "수집을 시작했습니다") : "이미 수집 중입니다");
-    wasRunning = true;
-    setTimeout(loadMeta, 800);
-  } catch (e) {
-    toast(e.message);
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && document.body.classList.contains("working")) closeSheet();
+});
+
+WIDE.addEventListener("change", () => {
+  if (isWide()) {
+    closeSheet();
+    if (!$("#work").innerHTML.trim()) selectFirst(rowIds());
   }
 });
 
-$("#social-collect-btn").addEventListener("click", async () => {
-  try {
-    if (state.view === "cafe") {
-      const r = await api("/api/cafe/collect", {});
-      toast(r.started ? (meta.running ? "지금 작업이 끝나면 이어서 찾습니다" : "네이버 카페에서 찾기 시작했습니다") : "이미 찾는 중입니다");
-      wasRunning = true;
-      setTimeout(loadMeta, 800);
-      return;
-    }
-    const r = await api("/api/social/collect", {});
-    toast(r.started ? (meta.running ? "지금 작업이 끝나면 이어서 찾습니다" : "유튜브·쓰레드에서 찾기 시작했습니다") : "이미 찾는 중입니다");
-    wasRunning = true;
-    setTimeout(loadMeta, 800);
-  } catch (e) {
-    toast(e.message);
-  }
-});
-
-$("#results-check-btn").addEventListener("click", async () => {
-  try {
-    const r = await api("/api/results/check", {});
-    toast(r.started ? (meta.running ? "지금 작업이 끝나면 이어서 확인합니다" : "확인을 시작했습니다") : "이미 확인 중입니다");
-    wasRunning = true;
-    setTimeout(loadMeta, 800);
-  } catch (e) {
-    toast(e.message);
-  }
-});
-
-$("#exp-check-btn").addEventListener("click", async () => {
-  try {
-    const r = await api("/api/exposure/check", {});
-    toast(r.started ? (meta.running ? "지금 작업이 끝나면 이어서 확인합니다" : "상위노출 확인을 시작했습니다") : "이미 확인 중입니다");
-    wasRunning = true;
-    setTimeout(loadMeta, 800);
-  } catch (e) {
-    toast(e.message);
-  }
-});
-
-// [할 일 | 완료 | 건너뜀 | 전체] 같은 버튼 묶음
+// [할 일 | 완료 | 건너뜀] 버튼 묶음
 function bindSeg(sel) {
   const el = $(sel);
   const key = el.dataset.key;
@@ -1226,8 +1445,10 @@ function bindSeg(sel) {
     const b = ev.target.closest("button");
     if (!b) return;
     state[key] = b.dataset.v;
+    selectedId = null;
     paint();
     saveFilters();
+    renderTabs();
     loadList();
   });
 }
@@ -1238,14 +1459,28 @@ function bindFilter(sel, key, isCheck) {
   el.addEventListener(isCheck ? "change" : "input", () => {
     state[key] = isCheck ? el.checked : el.value;
     saveFilters();
+    $("#page-desc").textContent = pageDesc();
+    if (state.view === "results" && resultItems) {
+      resultLimit = 200;
+      renderTabs(); renderResultsTools(); renderResultList();
+      return;
+    }
+    if (state.view === "exposure" && exposureGroups) {
+      renderTabs(); renderList();
+      return;
+    }
     clearTimeout(listTimer);
-    listTimer = setTimeout(loadList, key === "q" || key === "sQ" ? 250 : 0);
+    listTimer = setTimeout(() => { selectedId = null; loadList(); }, key === "q" || key === "sQ" ? 250 : 0);
   });
 }
 
 // ---------------------------------------------------------------- 시작
 (async function init() {
   loadFilters();
+  if (!["todo", "answered", "skipped"].includes(state.status)) state.status = "todo";
+  if (!["todo", "answered", "skipped"].includes(state.sStatus)) state.sStatus = "todo";
+  state.view = viewFromHash() || (VIEWS[state.view] ? state.view : "feed");
+  history.replaceState(null, "", "#" + state.view);
   bindSeg("#f-status");
   bindFilter("#f-sort", "sort");
   bindFilter("#f-unanswered", "unanswered", true);
@@ -1257,32 +1492,31 @@ function bindFilter(sel, key, isCheck) {
   $("#s-sort").addEventListener("input", (ev) => {
     state[sortKey()] = ev.target.value;
     saveFilters();
+    $("#page-desc").textContent = pageDesc();
+    selectedId = null;
     loadList();
   });
   bindFilter("#s-kind", "ytKind");
-  bindFilter("#r-platform", "rPlatform");
-  bindSeg("#r-state");
-  bindFilter("#r-by", "rBy");
   bindFilter("#s-low", "sLow", true);
   bindFilter("#s-q", "sQ");
-  if (!["feed", "exposure", "youtube", "threads", "cafe", "results"].includes(state.view)) state.view = "feed";
-  if (!["feed", "exposure"].includes(state.kinView)) state.kinView = "feed";
+  bindFilter("#r-platform", "rPlatform");
+  bindFilter("#r-by", "rBy");
   renderViews();
   try {
     await loadMeta();
     if (state.product && !productById(state.product)) { state.product = ""; state.category = ""; renderTabs(); renderChips(); }
     await loadList();
   } catch (e) {
-    $("#list").innerHTML = `<div class="empty">서버에 연결할 수 없습니다: ${esc(e.message)}</div>`;
+    $("#list").innerHTML = `<div class="empty">서버에 연결할 수 없어요: ${esc(e.message)}</div>`;
   }
-  // 수집 중이면 3초마다, 아니면 1분마다 새로고침
+  // 하는 중이면 3초마다, 아니면 1분마다 새로 받음 (작업 칸에 쓰던 초안은 건드리지 않음)
   (function tick() {
     const delay = meta && meta.running ? 3000 : 60000;
     setTimeout(async () => {
       try {
         const running = meta && meta.running;
         await loadMeta();
-        if (!running && document.visibilityState === "visible" && !document.querySelector(".draft:not([hidden])")) await loadList();
+        if (!running && document.visibilityState === "visible" && state.view !== "results") await loadList({ keep: true });
       } catch (e) { /* 서버가 잠시 꺼져 있어도 계속 시도 */ }
       tick();
     }, delay);

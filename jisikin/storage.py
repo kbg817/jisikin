@@ -1350,6 +1350,17 @@ class Store:
                 out[d["item_id"]] = d
         return out
 
+    def problem_count(self) -> int:
+        """완료한 글 중 마지막 확인에서 안 보인 글 수 (왼쪽 메뉴 [작업 결과] 옆 숫자)."""
+        with self._conn() as c:
+            return c.execute(
+                """SELECT COUNT(*) FROM answer_checks a
+                   JOIN (SELECT MAX(id) AS id FROM answer_checks GROUP BY item_id) m ON a.id = m.id
+                   WHERE a.state IN ('missing', 'gone', 'comments_off')
+                   AND (a.item_id IN (SELECT doc_id FROM questions WHERE status='answered')
+                        OR a.item_id IN (SELECT post_id FROM social_posts WHERE status='answered'))"""
+            ).fetchone()[0]
+
     def purge_answer_checks(self, keep_days: int = 90, now: datetime | None = None) -> int:
         """오래된 확인 기록 정리 (글마다 마지막 결과는 남김)."""
         old = iso((now or now_kst()) - timedelta(days=keep_days))
