@@ -45,9 +45,11 @@ class AppState:
         self.env_path = Path(env_path) if env_path else config_mod.ENV_PATH
         self.data_dir = Path(data_dir) if data_dir else Path(db_path).parent if str(db_path) != ":memory:" else config_mod.DATA_DIR
         self.logs: deque[str] = deque(maxlen=300)
+        existing = str(db_path) != ":memory:" and Path(db_path).exists()
         self.store = Store(db_path)
         migrate_config(self.config_path, self.store, log=self.log)  # 예전에 복사한 config.yaml 에 새 제품 등 반영 (한 번만)
-        self.cfg: AppConfig = config_mod.load_config(self.config_path)
+        self._pause_once(existing)
+        self.cfg: AppConfig = self.load_cfg()
         self._default_seeds()
         self.running = False
         self.running_kind = ""  # collect / exposure / keywords / social
@@ -75,6 +77,34 @@ class AppState:
         self.logs.append(line)
         print(line, flush=True)
 
+    def load_cfg(self, cfg: AppConfig | None = None) -> AppConfig:
+        """설정 파일 + [설정] > 제품 수집에서 멈춘 제품 (멈춘 제품은 수집·분류·탭에서 빠짐)."""
+        cfg = cfg or config_mod.load_config(self.config_path)
+        return config_mod.with_paused(cfg, self.store.paused_products())
+
+    def _pause_once(self, existing: bool) -> None:
+        """운영 중인 서버에서 한 번: 명운연구소·세이프맘 탄소매트 수집 멈춤 (2026-12 요청). 새로 설치하면 건너뜀."""
+        mark = "migration:2026-12-pause-myeongun-safemom"
+        if self.store.kv_get(mark):
+            return
+        if existing:
+            for pid in ("myeongun", "safemom"):
+                self.store.set_product_paused(pid, True)
+            self.log("제품 수집 멈춤: 명운연구소, 세이프맘 탄소매트 ([설정] > 제품 수집에서 다시 켤 수 있음)")
+        self.store.kv_set(mark, iso(now_kst()))
+
+    def set_paused(self, product_id: str, paused: bool) -> None:
+        self.store.set_product_paused(product_id, paused)
+        self.cfg = self.load_cfg()
+        self._default_seeds()
+        n = self.store.classify(Matcher(self.cfg.products))
+        m = self.store.classify_social(social_matcher(self.cfg))
+        self.log(f"제품 수집 {'멈춤' if paused else '다시 시작'}: {product_id} — 재분류 (관련 질문 {n}건, 유튜브·카페 {m}건)")
+        self._wake.set()
+
+    def active_ids(self) -> list[str]:
+        return [p.id for p in self.cfg.products]
+
     def _default_seeds(self) -> None:
         added = ensure_default_seeds(self.cfg, self.store)
         if added:
@@ -82,7 +112,7 @@ class AppState:
 
     # --- 설정
     def save_config(self, text: str) -> AppConfig:
-        cfg = config_mod.save_config_text(text, self.config_path)
+        cfg = self.load_cfg(config_mod.save_config_text(text, self.config_path))
         self.cfg = cfg
         self._default_seeds()  # 새로 넣은 제품의 exposure.seeds
         n = self.store.classify(Matcher(cfg.products))
@@ -163,7 +193,7 @@ class AppState:
 
     def exposure_interval_hours(self) -> int:
         h = self.cfg.settings.exposure_interval_hours
-        has_hanja = self.cfg.settings.hanja_per_run > 0 and self.store.hanja_count() > 0
+        has_hanja = self.cfg.settings.hanja_per_run > 0 and self.store.hanja_count(self.active_ids()) > 0
         return h if h > 0 and (self.exposure_targets() or has_hanja) else 0
 
     def trigger(self, kind: str = "collect", product: str | None = None, then_exposure: bool = False) -> bool:
@@ -348,6 +378,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
 
     def people() -> dict[str, str]:
         names = {"": "", auth.admin_username(): "관리자"}
+        names.update(state.store.kv_get("former_users", {}) or {})  # 삭제한(퇴사한) 직원도 예전 기록에 이름이 나오게
         names.update({u["username"]: u["name"] for u in state.store.list_users()})
         return names
 
@@ -534,6 +565,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             stats = {u: s for u, s in stats.items() if u == g.user["username"]}
         return jsonify(
             products=product_payload(cfg),
+            # 수집을 멈춘 제품: 탭에는 없고, 예전 작업 기록에 제품 이름을 보여줄 때만 씀
+            paused_products=[{"id": p.id, "name": p.name, "color": p.color} for p in cfg.paused],
             counts=state.store.todo_counts(cfg.settings.max_age_days),
             running=state.running,
             running_kind=state.running_kind,
@@ -558,7 +591,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             },
             exposure={
                 "keywords": len(state.exposure_targets()),
-                "hanja": state.store.hanja_count() if cfg.settings.hanja_per_run > 0 else 0,
+                "hanja": state.store.hanja_count(state.active_ids()) if cfg.settings.hanja_per_run > 0 else 0,
                 "hanja_per_run": cfg.settings.hanja_per_run,
                 "interval_hours": state.exposure_interval_hours(),
                 "next_at": iso(state.next_exposure_at),
@@ -679,7 +712,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         a = request.args
         groups = state.store.latest_exposures(product=a.get("product") or None)
         order = {(p.id, compact(kw)): i for i, (p, kw) in enumerate(state.exposure_targets())}
-        hanja = {(r["product"], compact(r["keyword"])) for r in state.store.hanja_keywords()}
+        active = set(state.active_ids())
+        hanja = {(r["product"], compact(r["keyword"])) for r in state.store.hanja_keywords() if r["product"] in active}
         for key in hanja:
             order.setdefault(key, len(order))  # 한자 검색어는 일반 검색어 뒤에
         keep = (
@@ -713,7 +747,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     @app.post("/api/exposure/check")
     def api_exposure_check():
         require_api_header()
-        if not state.exposure_targets() and not state.store.hanja_count():
+        if not state.exposure_targets() and not state.store.hanja_count(state.active_ids()):
             return jsonify(error="확인할 검색어가 없습니다. [검색어 관리]에서 메인 키워드를 넣어주세요"), 400
         return jsonify(started=state.trigger("exposure"))
 
@@ -1174,12 +1208,25 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             elif action == "toggle":
                 state.store.save_user(username, user["name"], active=not user["active"])
             elif action == "delete":
+                state.store.kv_update("former_users", lambda d: {**(d or {}), username: user["name"]}, {})
                 state.store.delete_user(username)
             else:
                 abort(400)
         if msg:
             return redirect(url_for("settings", user_error=msg) + "#users")
         return redirect(url_for("settings", users_saved="1") + "#users")
+
+    @app.post("/settings/products")
+    @admin_required
+    def settings_products():
+        """제품 수집 멈춤 / 다시 시작 (설정 파일은 그대로, 멈춘 제품은 수집·분류·탭에서 빠짐)."""
+        check_csrf()
+        pid = request.form.get("product") or ""
+        action = request.form.get("action")
+        if action not in ("pause", "resume") or not any(p.id == pid for p in state.cfg.products + state.cfg.paused):
+            abort(400)
+        state.set_paused(pid, action == "pause")
+        return redirect(url_for("settings", products_saved="1") + "#products")
 
     @app.get("/api/logs")
     @admin_required
@@ -1250,6 +1297,9 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             keys_saved=request.args.get("keys_saved") == "1",
             key_error=request.args.get("key_error"),
             users=users,
+            products=[{"id": p.id, "name": p.name, "color": p.color, "paused": False} for p in cfg.products]
+            + [{"id": p.id, "name": p.name, "color": p.color, "paused": True} for p in cfg.paused],
+            products_saved=request.args.get("products_saved") == "1",
             admin_name=auth.admin_username(),
             admin_stats=admin_stats,
             users_saved=request.args.get("users_saved") == "1",

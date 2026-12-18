@@ -37,6 +37,33 @@
   </div>
   {% endif %}
 
+  <div class="panel" id="products">
+    <h2>제품 수집</h2>
+    {% if products_saved %}<div class="ok">저장했습니다. 새로 분류했습니다.</div>{% endif %}
+    <p class="muted" style="margin:0 0 8px;font-size:14px">
+      멈춘 제품은 지식iN·상위노출·카페·유튜브 글을 찾지 않고, 위쪽 제품 탭에서도 빠집니다.
+      이미 완료한 답변·댓글 기록은 [작업 결과]에 그대로 남고, 키워드·지침 설정도 지우지 않습니다. 다시 켜면 바로 이어서 찾습니다.
+    </p>
+    <table class="runs">
+      {% for p in products %}
+      <tr class="{{ 'inactive' if p.paused else '' }}">
+        <td><span class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ p.color }}"></span> {{ p.name }}</td>
+        <td>{{ "멈춤" if p.paused else "수집 중" }}</td>
+        <td>
+          <form method="post" action="/settings/products">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="product" value="{{ p.id }}">
+            {% if p.paused %}
+            <button class="btn small" name="action" value="resume">다시 수집</button>
+            {% else %}
+            <button class="btn small" name="action" value="pause" onclick="return confirm('{{ p.name }} 수집을 멈출까요?')">수집 멈춤</button>
+            {% endif %}
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+
   <div class="grid">
     <form method="post" class="panel">
       <h2>키워드 · 카테고리 설정 (config.yaml)</h2>

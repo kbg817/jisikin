@@ -29,6 +29,8 @@ def run_diagnostics(
     lines = [f"지식iN 수집기 {__version__} / Python {platform.python_version()} / {platform.system()} {platform.release()}"]
     for p in cfg.products:
         lines.append(f"[OK] {p.name}: 키워드 {len(p.keywords)}개, 카테고리 {len(p.categories)}개, 검색어 {len(p.search_queries())}개")
+    if cfg.paused:
+        lines.append(f"[--] 수집 멈춤: {', '.join(p.name for p in cfg.paused)} ([설정] > 제품 수집에서 다시 켤 수 있음)")
 
     creds = config_mod.naver_credentials()
     mode = resolve_mode(cfg)

@@ -106,6 +106,8 @@ def test_admin_login_and_staff_management(server):
 
     admin.post("/settings/users", data={"csrf": tok, "action": "delete", "username": "kim"})
     assert state.store.list_users() == []
+    # 삭제(퇴사)한 직원도 [작업 결과]의 '작업한 사람'에는 이름이 남음
+    assert admin.get("/api/meta").get_json()["people"]["kim"] == "김직원"
 
 
 def test_answer_counted_once_even_if_clicked_twice(server):
@@ -171,8 +173,8 @@ def test_daily_goal_per_staff(server):
     from jisikin.auth import hash_password
 
     state, app = server
-    state.store.save_user("kim", "정소연", hash_password("pw1234"))
-    state.store.save_user("lee", "염영주", hash_password("pw1234"))
+    state.store.save_user("kim", "김직원", hash_password("pw1234"))
+    state.store.save_user("lee", "이직원", hash_password("pw1234"))
     state.store.save_user("old", "퇴사자", hash_password("pw1234"), active=False)
     staff = app.test_client()
     login(staff, "kim", "pw1234")
@@ -183,16 +185,16 @@ def test_daily_goal_per_staff(server):
     assert staff.post("/api/social/cafe:a%2F1/status", json={"status": "answered"}, headers=H).get_json() == {"ok": True}
     # 직원은 자기 것만
     meta = staff.get("/api/meta").get_json()
-    assert [g["name"] for g in meta["goals"]] == ["정소연"]
+    assert [g["name"] for g in meta["goals"]] == ["김직원"]
     kim = {it["channel"]: (it["done"], it["goal"]) for it in meta["goals"][0]["items"]}
     assert kim == {"kin": (1, 30), "cafe": (1, 7), "youtube": (0, 3)}
     other = app.test_client()
     login(other, "lee", "pw1234")
     meta_lee = other.get("/api/meta").get_json()
-    assert [g["name"] for g in meta_lee["goals"]] == ["염영주"] and meta_lee["answer_stats"] == []
+    assert [g["name"] for g in meta_lee["goals"]] == ["이직원"] and meta_lee["answer_stats"] == []
     # 관리자는 모두
     admin = app.test_client()
     login(admin, "boss", "보스비번!123")
     meta_admin = admin.get("/api/meta").get_json()
-    assert [g["name"] for g in meta_admin["goals"]] == ["정소연", "염영주"]
+    assert [g["name"] for g in meta_admin["goals"]] == ["김직원", "이직원"]
     assert [s["username"] for s in meta_admin["answer_stats"]] == ["kim"]

@@ -90,8 +90,8 @@ def cmd_collect(args) -> int:
     from .collector import collect
     from .storage import Store
 
-    cfg = config_mod.load_config()
     store = Store(config_mod.DB_PATH)
+    cfg = config_mod.with_paused(config_mod.load_config(), store.paused_products())  # [설정]에서 멈춘 제품은 빼고
     summary = collect(cfg, store)
     print(summary.text())
     for e in summary.errors:

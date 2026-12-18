@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -163,6 +163,8 @@ class AppConfig:
     settings: Settings
     ai: AISettings
     products: list[Product]
+    # 수집을 멈춘 제품 ([설정] > 제품 수집에서 끔, DB 에 저장). products 에서 빠져 수집·분류·탭에 나오지 않는다
+    paused: list[Product] = field(default_factory=list)
 
     def product(self, product_id: str | None) -> Product | None:
         return next((p for p in self.products if p.id == product_id), None)
@@ -390,6 +392,13 @@ def parse_config(text: str) -> AppConfig:
             )
         )
     return AppConfig(settings=settings, ai=ai, products=products)
+
+
+def with_paused(cfg: AppConfig, paused_ids) -> AppConfig:
+    """paused_ids 제품을 products 에서 빼 paused 로 옮긴 설정 (설정 파일 순서 유지)."""
+    ids = set(paused_ids or [])
+    every = cfg.products + cfg.paused
+    return replace(cfg, products=[p for p in every if p.id not in ids], paused=[p for p in every if p.id in ids])
 
 
 def ensure_config_file(path: Path = CONFIG_PATH) -> Path:
