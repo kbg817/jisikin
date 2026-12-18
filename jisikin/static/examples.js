@@ -11,6 +11,15 @@ const WORDS = {
   cafe: { q: "카페 글", a: "댓글", done: "✓ 댓글 달았어요", where: "카페" },
 };
 const W = () => WORDS[channel];
+// AI 지시문: 저장 안 한 글 (제품·채널을 바꿔도 남아 있게) {"kin:sinui": "..."}
+const unsaved = {};
+const PROMPT_MAX = 5000;
+const PROMPT_EXAMPLE = {
+  kin: "예)\n- 질문자의 상황에 먼저 공감하고, 물어본 것에 바로 답한다.\n- 제품은 마지막에 한 번만, 지인에게 말하듯 짧게 꺼낸다.\n- '추천드려요', '도움이 되실 거예요' 같은 광고 말투는 쓰지 않는다.\n- 3문단 이내, 존댓말.",
+  youtube: "예)\n- 영상 내용 중 한 가지를 콕 집어 반응한다.\n- 제품 이야기는 꼭 필요할 때만 한 문장으로.\n- 2~3문장, 이모지는 1개까지.",
+  cafe: "예)\n- 글쓴이 고민에 먼저 답하고, 내 경험처럼 자연스럽게 쓴다.\n- 제품 이름은 한 번만, 광고처럼 보이지 않게.\n- 2~4문장, 존댓말.",
+};
+const promptKey = () => `${channel}:${current}`;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -70,6 +79,75 @@ function cardHtml(ex) {
   </article>`;
 }
 
+function promptState(pr, dirty) {
+  if (dirty) return { cls: "dirty", text: "저장 안 됨" };
+  if (pr.source === "saved") return { cls: "", text: `저장됨 · ${esc(pr.by_name)} · ${esc(day(pr.at).slice(5).replace("-", "/"))}` };
+  if (pr.source === "config") return { cls: "", text: "설정 파일에 있던 지침이에요" };
+  return { cls: "", text: "아직 없어요" };
+}
+
+function promptHtml(p) {
+  const w = W();
+  const pr = p.prompts[channel];
+  const key = promptKey();
+  const text = key in unsaved ? unsaved[key] : pr.text;
+  const dirty = key in unsaved;
+  const st = promptState(pr, dirty);
+  const canUndo = !dirty && pr.source === "saved" && pr.prev !== pr.text;
+  return `
+    <section class="panel prompt-panel" id="prompt">
+      <div class="panel-head">
+        <h2>AI 지시문 <span class="muted">${esc(p.name)} · ${w.where} ${w.a}</span></h2>
+        <span class="pr-state ${st.cls}" id="pr-state">${st.text}</span>
+      </div>
+      <p class="lead">AI 가 ${w.where} ${w.a} 초안을 쓸 때 <b>가장 먼저 지키는 규칙</b>이에요. 아래 ⭐ 예시보다 우선해요.
+        말투, 꼭 넣을 내용, 쓰면 안 되는 표현, 제품을 꺼내는 방식을 적어 주세요. 저장하면 다음 초안부터 바로 적용돼요.</p>
+      <textarea id="pr-text" maxlength="${PROMPT_MAX}" spellcheck="false" placeholder="${esc(PROMPT_EXAMPLE[channel])}">${esc(text)}</textarea>
+      <div class="pr-foot">
+        <button class="btn primary" id="pr-save" ${dirty ? "" : "disabled"}>지시문 저장</button>
+        <button class="linkbtn" id="pr-cancel" ${dirty ? "" : "hidden"}>고친 것 취소</button>
+        ${canUndo ? '<button class="linkbtn" id="pr-undo">저장 전 내용으로 되돌리기</button>' : ""}
+        <span class="muted pr-count" id="pr-count">${text.length.toLocaleString("ko-KR")} / ${PROMPT_MAX.toLocaleString("ko-KR")}자</span>
+      </div>
+      ${p.guide ? `<details class="pr-guide"><summary>AI 가 함께 읽는 제품 설명 보기 (설정 파일)</summary><pre>${esc(p.guide)}</pre></details>` : ""}
+    </section>`;
+}
+
+// 지시문 칸은 글 길이에 맞춰 늘어남 (너무 길면 560px 에서 스크롤)
+function fitPrompt() {
+  const el = $("#pr-text");
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(560, Math.max(200, el.scrollHeight + 2))}px`;
+}
+
+function refreshPromptBits() {
+  fitPrompt();
+  const p = data.products.find((x) => x.id === current);
+  const pr = p.prompts[channel];
+  const key = promptKey();
+  const text = $("#pr-text").value;
+  if (text === pr.text) delete unsaved[key]; else unsaved[key] = text;
+  const dirty = key in unsaved;
+  const st = promptState(pr, dirty);
+  $("#pr-state").className = `pr-state ${st.cls}`;
+  $("#pr-state").innerHTML = st.text;
+  $("#pr-save").disabled = !dirty;
+  $("#pr-cancel").hidden = !dirty;
+  const undo = $("#pr-undo");
+  if (undo) undo.hidden = dirty;
+  $("#pr-count").textContent = `${text.length.toLocaleString("ko-KR")} / ${PROMPT_MAX.toLocaleString("ko-KR")}자`;
+}
+
+async function savePrompt(text, msg) {
+  const p = data.products.find((x) => x.id === current);
+  const r = await api("/api/prompts", { product: p.id, channel, text });
+  p.prompts = r.prompts;
+  delete unsaved[promptKey()];
+  render();
+  toast(msg);
+}
+
 function render() {
   $("#ex-note").innerHTML = data.ai ? "" :
     '<p class="err" style="font-size:13px;margin:8px 0 0">Claude API 키가 없어 AI 초안이 꺼져 있습니다. [설정] → API 키에서 넣으면 여기의 ⭐ 예시가 초안에 쓰입니다.</p>';
@@ -97,12 +175,12 @@ function render() {
       ? "반응이 좋았던 우리 카페 댓글(글쓴이가 고맙다고 한 것 등)을 붙여넣으세요"
       : "반응이 좋았던 우리 댓글(좋아요·답글이 많이 달린 것 등)을 붙여넣으세요";
 
-  $("#ex-body").innerHTML = `
+  $("#ex-body").innerHTML = promptHtml(p) + `
     <div class="panel" style="--c:${esc(p.color)}">
       <h2>⭐ ${w.where} ${w.a} 초안이 참고하는 예시 <span class="muted">${starred.length} / ${data.max}</span></h2>
       ${starred.length ? starred.map(cardHtml).join("") :
         `<div class="empty small">아직 없습니다. 아래 '직원이 올린 ${w.a}'에서 ⭐를 달거나, 잘 쓴 ${w.a}을 직접 추가하세요.
-          <br>예시가 없어도 초안은 [설정]의 가이드대로 만들어집니다.</div>`}
+          <br>예시가 없어도 초안은 위 AI 지시문과 제품 설명대로 만들어져요.</div>`}
     </div>
 
     <details class="panel" ${starred.length ? "" : "open"}>
@@ -121,6 +199,7 @@ function render() {
       ${rest.length ? rest.map(cardHtml).join("") :
         `<div class="empty small">직원이 AI 초안으로 ${w.a}을 달고 [${w.done}]를 누르면 여기에 쌓입니다.</div>`}
     </div>`;
+  fitPrompt();
 }
 
 document.addEventListener("click", async (ev) => {
@@ -136,6 +215,20 @@ document.addEventListener("click", async (ev) => {
     current = tab.dataset.product;
     try { localStorage.setItem("jisikin.exProduct", current); } catch (e) { /* 무시 */ }
     render();
+    return;
+  }
+  if (ev.target.id === "pr-save") {
+    try { await savePrompt($("#pr-text").value, "지시문을 저장했어요 — 다음 초안부터 적용돼요"); } catch (e) { toast(e.message); }
+    return;
+  }
+  if (ev.target.id === "pr-cancel") {
+    delete unsaved[promptKey()];
+    render();
+    return;
+  }
+  if (ev.target.id === "pr-undo") {
+    const p = data.products.find((x) => x.id === current);
+    try { await savePrompt(p.prompts[channel].prev, "저장 전 내용으로 되돌렸어요"); } catch (e) { toast(e.message); }
     return;
   }
   if (ev.target.id === "ex-add") {
@@ -172,10 +265,16 @@ document.addEventListener("click", async (ev) => {
 });
 
 document.addEventListener("input", (ev) => {
+  if (ev.target.id === "pr-text") { refreshPromptBits(); return; }
   if (!ev.target.classList.contains("ex-answer")) return;
   const card = ev.target.closest(".ex-card");
   const ex = data.items.find((x) => String(x.id) === card.dataset.id);
   card.querySelector('[data-act="save"]').hidden = ev.target.value === ex.answer;
+});
+
+// 저장 안 한 지시문이 있으면 페이지를 떠나기 전에 브라우저가 한 번 물어봄
+window.addEventListener("beforeunload", (ev) => {
+  if (Object.keys(unsaved).length) { ev.preventDefault(); ev.returnValue = ""; }
 });
 
 load().catch((e) => { $("#ex-body").innerHTML = `<div class="empty">불러오지 못했습니다: ${esc(e.message)}</div>`; });

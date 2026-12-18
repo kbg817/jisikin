@@ -76,6 +76,7 @@ def test_admin_login_and_staff_management(server):
     assert staff.get("/examples").status_code == 403
     assert staff.get("/api/examples").status_code == 403
     assert staff.post("/api/examples/add", json={"product": "sinui", "answer": "x" * 30}, headers=H).status_code == 403
+    assert staff.post("/api/prompts", json={"product": "sinui", "channel": "kin", "text": "x"}, headers=H).status_code == 403
     assert "답변 예시" not in staff.get("/").get_data(as_text=True)
 
     # 직원이 초안을 고쳐서 답변완료 → 누가 했는지 기록 + 실적 + 답변 예시 후보
