@@ -17,7 +17,7 @@
     <a class="nav-item" href="/#exposure" data-view="exposure"><span>지식iN 상위노출</span><span class="cnt" id="cnt-exposure"></span></a>
     <a class="nav-item" href="/#cafe" data-view="cafe"><span>카페</span><span class="cnt" id="cnt-cafe"></span></a>
     <a class="nav-item" href="/#youtube" data-view="youtube"><span>유튜브</span><span class="cnt" id="cnt-youtube"></span></a>
-    <a class="nav-item" href="/#threads" data-view="threads"><span>쓰레드</span><span class="cnt" id="cnt-threads"></span></a>
+    <a class="nav-item {% if ep == 'threads_page' %}on{% endif %}" href="/threads"><span>쓰레드</span><span class="cnt" id="cnt-threads"></span></a>
     <div class="nav-group">확인</div>
     <a class="nav-item" href="/#results" data-view="results"><span>작업 결과</span><span class="cnt bad" id="cnt-results"></span></a>
     {% if user.role == "admin" %}

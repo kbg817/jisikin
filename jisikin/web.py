@@ -23,6 +23,7 @@ from .config import AppConfig, ConfigError
 from .diagnose import run_diagnostics
 from .calc import CalcUnavailable, calc_status
 from .drafter import MAX_EXAMPLES, USAGE_KINDS, DraftError, ai_status, generate_draft_with_calc, generate_social_draft, monthly_usage
+from . import threads_ai, threads_hub, threads_web
 from .exposure import all_targets, check_exposure
 from . import hanja as hanja_mod
 from .keywords import SOURCE_LABELS, due_products, ensure_default_seeds, generate_for_product, save_seed_settings, seed_settings
@@ -36,7 +37,8 @@ from .tracker import check_answers
 from .storage import STATUSES, TODO_STATUSES, ApiBudget, Store, from_iso, iso, now_kst, priority
 
 API_DAILY_LIMIT = 25000
-EXAMPLE_CHANNELS = {"kin": "지식iN 답변", "youtube": "유튜브 댓글", "cafe": "카페 댓글"}  # AI 초안 예시는 채널별로 따로
+EXAMPLE_CHANNELS = {"kin": "지식iN 답변", "youtube": "유튜브 댓글", "cafe": "카페 댓글", **threads_ai.TH_CHANNELS}  # AI 초안 예시는 채널별로 따로
+THREADS_INTERVAL_MINUTES = 60  # [쓰레드] 칸: 내 글·답글·인기 글·댓글 달 글을 매시간
 MAX_PROMPT_CHARS = 5000  # [답변 예시] AI 지시문 최대 길이
 KRW_PER_USD = 1400  # 화면에 원화로 대략 보여줄 때만 쓰는 환율
 
@@ -61,6 +63,10 @@ class AppState:
         self.next_social_at: datetime | None = None
         self.next_cafe_at: datetime | None = None
         self.next_track_at: datetime | None = None
+        self.next_threads_at: datetime | None = None
+        self._force_threads = False
+        self._publish_wake = threading.Event()
+        threads_hub.setup(self.store)
         self._run_lock = threading.Lock()
         self._wake = threading.Event()
         self._force = False
@@ -187,6 +193,45 @@ class AppState:
     def run_track(self):
         return self._run("track", "작업 결과 확인", lambda: check_answers(self.cfg, self.store, log=self.log))
 
+    # --- [쓰레드] 칸
+    def threads_client(self):
+        """쓰레드 API (토큰이 없으면 None). 테스트에서 가짜로 바꿔 끼운다."""
+        return threads_hub.make_client(self.store)
+
+    def _auto_analyze(self, post: dict) -> None:
+        if ai_status()[0]:
+            threads_hub.save_analysis(self.store, post["post_id"], threads_ai.analyze_post(self.cfg, post["body"], store=self.store))
+
+    def run_threads(self):
+        def job():
+            from .social import maybe_refresh_threads_token
+            client = self.threads_client()
+            if client is not None and hasattr(client, "refresh"):
+                maybe_refresh_threads_token(client, self.store, self._save_threads_token, self.log)
+            run_id = self.store.start_run("threads")
+            summary = threads_hub.run_threads(self.cfg, self.store, client=client, log=self.log, analyze=self._auto_analyze)
+            self.store.finish_run(run_id, queries=summary.popular.get("searches", 0) + summary.comment.get("searches", 0),
+                                  fetched=summary.popular.get("posts", 0) + summary.comment.get("posts", 0),
+                                  new_total=summary.popular.get("new", 0) + summary.comment.get("new", 0),
+                                  new_relevant=summary.comment.get("new", 0), errors=[])
+            return summary
+        return self._run("threads", "쓰레드 칸", job)
+
+    def wake_publisher(self) -> None:
+        self._publish_wake.set()
+
+    def _publisher_loop(self) -> None:
+        """예약한 쓰레드 글을 시간에 맞춰 올린다 (30초마다 확인, 다른 작업과 따로)."""
+        while not self._stop.is_set():
+            try:
+                client = self.threads_client()
+                if client is not None:
+                    threads_hub.publish_due(self.store, client, self.log)
+            except Exception:
+                self.log("쓰레드 예약 글 오류:\n" + traceback.format_exc())
+            self._publish_wake.wait(timeout=30)
+            self._publish_wake.clear()
+
     def next_track_time(self, now: datetime | None = None) -> datetime | None:
         """다음 확인 시각: 매일 track_check_hour 시. 오늘 그 시각이 지났는데 아직 안 했으면 지금."""
         hour = self.cfg.settings.track_check_hour
@@ -243,6 +288,8 @@ class AppState:
                 self._force_cafe = True
             elif kind == "track":
                 self._force_track = True
+            elif kind == "threads":
+                self._force_threads = True
             else:
                 self._force = True
             self._wake.set()
@@ -252,7 +299,8 @@ class AppState:
         if kind == "keywords":
             target, args = self.run_keywords, (product,)
         else:
-            runners = {"exposure": self.run_exposure, "social": self.run_social, "track": self.run_track, "cafe": self.run_cafe}
+            runners = {"exposure": self.run_exposure, "social": self.run_social, "track": self.run_track, "cafe": self.run_cafe,
+                       "threads": self.run_threads}
             target, args = runners.get(kind, self.run_collection), ()
         threading.Thread(target=target, args=args, daemon=True).start()
         return True
@@ -260,10 +308,12 @@ class AppState:
     def start_scheduler(self) -> None:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="scheduler")
         self._thread.start()
+        threading.Thread(target=self._publisher_loop, daemon=True, name="threads-publisher").start()
 
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        self._publish_wake.set()
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -272,7 +322,8 @@ class AppState:
             except Exception:
                 self.log("스케줄러 오류:\n" + traceback.format_exc())
             wait = 60.0
-            for t in (self.next_run_at, self.next_exposure_at, self.next_social_at, self.next_track_at, self.next_cafe_at):
+            for t in (self.next_run_at, self.next_exposure_at, self.next_social_at, self.next_track_at, self.next_cafe_at,
+                      self.next_threads_at):
                 if t:
                     wait = min(wait, (t - now_kst()).total_seconds())
             self._wake.wait(timeout=max(1.0, wait))
@@ -354,6 +405,20 @@ class AppState:
             self._force_track = False
             self.run_track()
             self.next_track_at = self.next_track_time()
+
+        # 7) [쓰레드] 칸 (매시간, 쓰레드 토큰이 있을 때)
+        now = now_kst()
+        has_token = social_status()["threads"]
+        if has_token and self.next_threads_at is None:
+            runs = self.store.recent_runs(1, mode="threads")  # 재시작해도 주기를 이어서
+            last = from_iso(runs[0]["started_at"]) if runs else None
+            self.next_threads_at = last + timedelta(minutes=THREADS_INTERVAL_MINUTES) if last else now
+        if self._force_threads or (has_token and now >= self.next_threads_at):
+            self._force_threads = False
+            self.run_threads()
+            self.next_threads_at = now_kst() + timedelta(minutes=THREADS_INTERVAL_MINUTES) if has_token else None
+        elif not has_token:
+            self.next_threads_at = None
 
 
 def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
@@ -459,6 +524,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             }
             for p in cfg.products
         ]
+
+    threads_web.register(app, state, require_api_header, admin_required, people)  # [쓰레드] 칸
 
     # ------------------------------------------------------------ 로그인
 
@@ -1115,12 +1182,14 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     def examples_page():
         return render_template("examples.html")
 
-    def prompt_payload(p) -> dict:
-        """제품의 채널별 AI 지시문: 지금 쓰는 글, 어디서 온 글인지(saved/config/none), 마지막 저장, 되돌릴 글이 있는지."""
+    def prompt_payload(p, threads_only: bool = False) -> dict:
+        """제품의 채널별 AI 지시문: 지금 쓰는 글, 어디서 온 글인지(saved/config/none), 마지막 저장, 되돌릴 글이 있는지.
+        쓰레드 칸 채널(th_*)은 설정 파일에 칸이 없어 [답변 예시]에서 저장한 것만 쓴다."""
         out = {}
-        for ch, fld in config_mod.PROMPT_FIELDS.items():
-            saved = state.store.get_prompt(ch, p.id)
-            text = getattr(p, fld)
+        fields = {} if threads_only else config_mod.PROMPT_FIELDS
+        for ch in [*fields, *threads_ai.TH_CHANNELS]:
+            saved = state.store.get_prompt(ch, p["id"] if threads_only else p.id)
+            text = getattr(p, fields[ch]) if ch in fields else (saved or {}).get("text", "")
             out[ch] = {
                 "text": text,
                 "source": "saved" if saved else ("config" if text else "none"),
@@ -1130,24 +1199,37 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             }
         return out
 
+    def example_product(pid) -> bool:
+        """예시를 둘 수 있는 제품: 설정 파일 제품 + 쓰레드 칸에서 만든 제품."""
+        return bool(state.cfg.product(str(pid or "")) or threads_hub.find_product(state.cfg, state.store, str(pid or "")))
+
     @app.post("/api/prompts")
     @admin_required
     def api_prompts_save():
         require_api_header()
         data = request.get_json(silent=True) or {}
-        product, channel = state.cfg.product(str(data.get("product") or "")), data.get("channel")
-        if not product:
+        pid, channel = str(data.get("product") or ""), data.get("channel")
+        product = state.cfg.product(pid)
+        th_product = None if product else next((p for p in threads_hub.threads_products(state.store) if p["id"] == pid), None)
+        if not product and not th_product:
             return jsonify(error="제품을 찾을 수 없습니다"), 404
-        if channel not in config_mod.PROMPT_FIELDS:
+        if channel not in config_mod.PROMPT_FIELDS and channel not in threads_ai.TH_CHANNELS:
+            return jsonify(error="잘못된 요청"), 400
+        if th_product and channel not in threads_ai.TH_CHANNELS:
             return jsonify(error="잘못된 요청"), 400
         text = str(data.get("text") or "").replace("\r\n", "\n").strip()
         if len(text) > MAX_PROMPT_CHARS:
             return jsonify(error=f"지시문은 {MAX_PROMPT_CHARS:,}자까지 넣을 수 있어요"), 400
-        prev = getattr(product, config_mod.PROMPT_FIELDS[channel])
-        state.store.set_prompt(channel, product.id, text, by=g.user["username"], prev=prev)
+        if channel in threads_ai.TH_CHANNELS:
+            prev = (state.store.get_prompt(channel, pid) or {}).get("text", "")
+        else:
+            prev = getattr(product, config_mod.PROMPT_FIELDS[channel])
+        state.store.set_prompt(channel, pid, text, by=g.user["username"], prev=prev)
         state.cfg = state.load_cfg()
-        state.log(f"AI 지시문 저장: {product.name} {EXAMPLE_CHANNELS[channel]} ({len(text)}자)")
-        return jsonify(ok=True, prompts=prompt_payload(state.cfg.product(product.id)))
+        name = product.name if product else th_product["name"]
+        state.log(f"AI 지시문 저장: {name} {EXAMPLE_CHANNELS[channel]} ({len(text)}자)")
+        payload = prompt_payload(state.cfg.product(pid)) if product else prompt_payload(th_product, threads_only=True)
+        return jsonify(ok=True, prompts=payload)
 
     @app.get("/api/examples")
     @admin_required
@@ -1160,12 +1242,17 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             model=cfg.ai.model,
             channels=[{"id": k, "name": v} for k, v in EXAMPLE_CHANNELS.items()],
             products=[
-                {"id": p.id, "name": p.name, "color": p.color,
+                {"id": p["id"], "name": p["name"], "color": p["color"], "threads_only": True,
+                 "starred": {ch: state.store.starred_count(p["id"], ch) for ch in EXAMPLE_CHANNELS},
+                 "prompts": prompt_payload(p, threads_only=True), "guide": p["info"]}
+                for p in threads_hub.threads_products(state.store)
+            ] + [
+                {"id": p.id, "name": p.name, "color": p.color, "threads_only": False,
                  "starred": {ch: state.store.starred_count(p.id, ch) for ch in EXAMPLE_CHANNELS},
                  "prompts": prompt_payload(p), "guide": p.answer_guide}
                 for p in cfg.products
             ],
-            items=[example_payload(ex) for ex in items if cfg.product(ex["product"])],
+            items=[example_payload(ex) for ex in items if example_product(ex["product"])],
         )
 
     def star_room(product_id: str, channel: str) -> bool:
@@ -1178,7 +1265,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         data = request.get_json(silent=True) or {}
         pid, answer = data.get("product"), (data.get("answer") or "").strip()
         channel = data.get("channel") or "kin"
-        if not state.cfg.product(pid):
+        if not example_product(pid):
             return jsonify(error="제품을 찾을 수 없습니다"), 404
         if channel not in EXAMPLE_CHANNELS:
             return jsonify(error="잘못된 요청"), 400

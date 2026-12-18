@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}쓰레드 - 답변·댓글 센터{% endblock %}
+{% block body_class %}th-page{% endblock %}
+{% block body %}
+<header class="th-head">
+  <div class="ph-text">
+    <h1>쓰레드</h1>
+    <p id="th-sub">반응 좋은 남의 글을 모아 보고, 우리 글로 바꿔 쓰고, 댓글·답글을 다는 곳이에요.</p>
+  </div>
+  <div class="th-quota" id="th-quota"></div>
+</header>
+<nav class="th-tabs" id="th-tabs" role="tablist" aria-label="쓰레드 칸">
+  <button type="button" role="tab" data-tab="popular">인기 글</button>
+  <button type="button" role="tab" data-tab="comment">댓글 달 글 <span class="th-cnt" id="cnt-comment"></span></button>
+  <button type="button" role="tab" data-tab="mine">내 글</button>
+  <button type="button" role="tab" data-tab="replies">답글함 <span class="th-cnt" id="cnt-replies"></span></button>
+</nav>
+<div id="th-notice"></div>
+<section id="th-body"><div class="loading">불러오는 중…</div></section>
+<dialog class="th-dialog" id="th-dialog" aria-labelledby="th-dialog-title"></dialog>
+<div class="toast" id="toast"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='threads.js') }}"></script>{% endblock %}

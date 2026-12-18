@@ -28,7 +28,7 @@ PRICES = {
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
-USAGE_KINDS = {"draft": "답변 초안", "social": "댓글 초안", "keywords": "검색어 추천"}
+USAGE_KINDS = {"draft": "답변 초안", "social": "댓글 초안", "keywords": "검색어 추천", "threads": "쓰레드 칸"}
 
 MAX_EXAMPLES = 20           # 제품·채널마다 AI 초안에 넣을 모범 답변 수 (질문 유형별로 골고루 넣을 수 있게)
 EXAMPLE_ANSWER_CHARS = 1500

@@ -19,9 +19,10 @@ const VIEWS = {
   exposure: "지식iN 상위노출 글",
   cafe: "카페 글",
   youtube: "유튜브 영상",
-  threads: "쓰레드 글",
   results: "작업 결과",
 };
+// 쓰레드는 따로 [쓰레드] 칸(/threads)으로 옮김 — 예전 주소(#threads)로 오면 그쪽으로 보냄
+if (location.hash === "#threads") location.replace("/threads#comment");
 const PLATFORM_NAMES = { youtube: "유튜브", threads: "쓰레드", cafe: "네이버 카페" };
 // 유튜브는 조회수 많은 순(= 사람들이 많이 보는 영상)이 기본
 const SORT_OPTIONS = {
@@ -291,7 +292,7 @@ function renderGroupCounts() {
   set("#cnt-kin", meta.counts.all ? meta.counts.all.total : sum(meta.counts.products), "처리할 새 질문");
   set("#cnt-cafe", sum(meta.social.counts.cafe), "처리할 카페 글");
   set("#cnt-youtube", sum(meta.social.counts.youtube), "처리할 영상");
-  set("#cnt-threads", sum(meta.social.counts.threads), "처리할 쓰레드 글");
+  set("#cnt-threads", sum(meta.social.counts.threads), "댓글 달 쓰레드 글");
   if (exposureGroups) set("#cnt-exposure", exposureTodoCount(), "아직 답하지 않은 상위노출 글");
   const bad = resultItems ? resultItems.filter((i) => resultBucket(i) === "problem").length : (meta.track.problems || 0);
   $("#cnt-results").textContent = bad ? `안 보임 ${num(bad)}` : "";
