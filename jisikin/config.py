@@ -47,6 +47,7 @@ class Category:
     name: str
     keywords: list[str]
     search: list[str] = field(default_factory=list)
+    support: bool = False  # 보조 분류: 제품 키워드나 다른(핵심) 분류 단어가 같이 있을 때만 점수에 넣음
 
 
 @dataclass
@@ -340,7 +341,10 @@ def parse_config(text: str) -> AppConfig:
             if not ckw:
                 ckw = [cname]
             _validate_patterns(ckw, f"{where} > {cname}")
-            categories.append(Category(name=cname, keywords=ckw, search=csearch))
+            support = rc.get("support", False)
+            if not isinstance(support, bool):
+                raise ConfigError(f"{where} > {cname}.support 는 true 또는 false 로 적어 주세요.")
+            categories.append(Category(name=cname, keywords=ckw, search=csearch, support=support))
         if not keywords and not categories:
             raise ConfigError(f"{where} 에 keywords 또는 categories 를 하나 이상 넣어 주세요.")
         _validate_patterns(keywords, where)

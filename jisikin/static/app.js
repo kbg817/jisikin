@@ -10,7 +10,7 @@ const state = {
   view: "feed", // feed: 새 질문 / exposure: 상위노출 글 / cafe · youtube · threads / results: 작업 결과
   kinView: "feed",
   product: "", category: "", status: "todo", sort: "priority",
-  unanswered: false, low: false, q: "", expUnanswered: true, expMode: "keyword",
+  unanswered: false, low: false, unseen: false, q: "", expUnanswered: true, expMode: "keyword",
   sStatus: "todo", sSort: "priority", ytSort: "views", ytKind: "", sLow: false, sQ: "",
   rPlatform: "", rState: "", rBy: "",
 };
@@ -550,6 +550,7 @@ async function loadList(opts = {}) {
   const params = new URLSearchParams({
     product: state.product, category: state.category, status: state.status, sort: state.sort,
     unanswered: state.unanswered ? "1" : "", include_low: state.low ? "1" : "", q: state.q,
+    unseen: state.unseen && state.status === "todo" ? "1" : "",
   });
   const data = await api("/api/questions?" + params);
   if (state.view !== "feed") return;
@@ -617,6 +618,9 @@ function emptyHtml() {
     }
     return `<div class="empty">해당하는 ${name}이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
   }
+  if (state.status === "todo" && state.unseen && !state.q) {
+    return `<div class="empty"><div class="big">안 본 질문을 다 봤어요</div><span class="muted">[안 본 글만]을 끄면 본 글도 다시 보여요.</span></div>`;
+  }
   if (state.status === "todo" && !state.q) {
     return `<div class="empty"><div class="big">🎉 할 일을 다 끝냈어요</div><span class="muted">${meta.interval ? `새 질문은 ${meta.interval}분마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새 질문을 찾아와요."}</span></div>`;
   }
@@ -683,7 +687,7 @@ function answerText(q) {
   const ans = q.answer_count;
   if (ans === 0) return `<span class="zero" title="아직 답변이 없어요 — 첫 답변이 가장 잘 보여요">답변 없음</span>`;
   if (ans != null) return `<span>답변 ${ans}</span>`;
-  return `<span title="상세 정보를 아직 못 가져왔어요">답변 ?</span>`;
+  return `<span class="unk" title="질문 화면에서 답변 수를 아직 못 읽었어요 — 글을 누르면 바로 확인해요">답변 수 확인 전</span>`;
 }
 
 function statusLabel(q, social) {
@@ -704,10 +708,13 @@ function rowHtml(q) {
   const { p, lowProduct } = itemInfo(q);
   const done = q.status === "answered" || q.status === "skipped";
   const time = q.asked_at ? relTime(q.asked_at) : `수집 ${relTime(q.first_seen)}`;
+  // 본 글 표시는 할 일 목록에서만 (직원마다 따로): 안 본 글 = 초록 점 + 굵은 제목, 본 글 = 회색 제목
+  const look = done ? "done" : q.seen ? "seen" : "unseen";
+  const seenTxt = q.seen && q.status === "new" ? '<span class="seen-txt">본 글</span>' : "";
   return `
-  <button type="button" class="row ${q.id === selectedId ? "sel" : ""} ${q.status === "opened" ? "opened" : ""} ${done ? "done" : ""} ${!q.product ? "low" : ""}" data-id="${esc(q.id)}">
-    <span class="r-title">${esc(q.title)}</span>
-    <span class="r-meta">${productDot(p, lowProduct)}${answerText(q)}<span>${time}</span>${isRecent(q, 3) ? '<span class="new-txt">새 글</span>' : ""}${statusLabel(q)}</span>
+  <button type="button" class="row ${q.id === selectedId ? "sel" : ""} ${look} ${!q.product ? "low" : ""}" data-id="${esc(q.id)}">
+    ${look === "unseen" ? '<span class="unseen-dot" aria-hidden="true"></span>' : ""}<span class="r-title">${look === "unseen" ? '<span class="sr">안 본 글: </span>' : ""}${esc(q.title)}</span>
+    <span class="r-meta">${productDot(p, lowProduct)}${answerText(q)}<span>${time}</span>${isRecent(q, 3) ? '<span class="new-txt">새 글</span>' : ""}${statusLabel(q)}${seenTxt}</span>
   </button>`;
 }
 
@@ -778,7 +785,7 @@ function xrowHtml(q, extra) {
   const done = it.status === "answered" || it.status === "skipped";
   const bits = [
     best ? `${esc(best.src.name)}${rankChange(q, best.src.id)}` : "",
-    `답변 ${q.answer_count ?? "?"}`,
+    q.answer_count != null ? `답변 ${q.answer_count}` : "답변 수 확인 전",
     q.asked_at ? `${shortDate(q.asked_at)} 작성` : "",
     q.views != null ? `조회 ${num(q.views)}` : "",
     extra || "",
@@ -853,6 +860,7 @@ function openWork(id, { show = false } = {}) {
   work.innerHTML = workHtml(q);
   work.scrollTop = 0;
   if (show && !isWide()) document.body.classList.add("working");
+  if (state.view === "feed" || state.view === "exposure") refreshDetail(q);
 }
 
 function closeSheet() {
@@ -902,10 +910,8 @@ function workHtml(q) {
   if (others.length) facts.push(`${esc(others.join(", "))}에도 해당`);
 
   // 지금 달면 어떤지 (행동을 돕는 한 줄)
-  let hint = "";
-  if (!social && q.answer_count === 0) hint = '<p class="hint good">아직 답변이 없어요 — 먼저 달면 맨 위에 보여요</p>';
-  else if (!social && q.answer_count > 0) hint = `<p class="hint">이미 답변 ${q.answer_count}개 · 좋아요가 많은 답변이 위로 가요</p>`;
-  else if (yt && q.comments != null && q.comments < 5) hint = '<p class="hint good">댓글이 적어요 — 지금 달면 잘 보여요</p>';
+  const hint = social ? (yt && q.comments != null && q.comments < 5 ? '<p class="hint good">댓글이 적어요 — 지금 달면 잘 보여요</p>' : "")
+    : answerHint(q);
   const busy = q.status === "opened" && meta.auth && q.status_by && q.status_by !== myName()
     ? `<p class="callout"><b>${esc(personName(q.status_by))}</b>님이 이 ${what}을 열어봤어요. 같은 ${what}에 두 명이 ${noun}을 달지 않게 확인해 주세요.</p>` : "";
   const low = !q.product ? `<p class="callout">관련도가 낮은 ${what}이에요. 우리 제품과 맞는지 먼저 확인해 주세요.</p>` : "";
@@ -924,10 +930,65 @@ function workHtml(q) {
     <h2 class="w-title"><a class="title" href="${esc(q.url)}" target="_blank" rel="noopener" data-open title="누르면 새 창으로 열려요">${q.is_short ? '<span class="short-tag">숏츠</span>' : ""}${esc(title || "(제목 없음)")}<span class="ext">새 창 ↗</span></a></h2>
     ${facts.length ? `<div class="w-facts">${facts.map((f) => `<span>${f}</span>`).join("")}</div>` : ""}
     ${body ? `<p class="w-body">${emph(body, terms)}</p>` : ""}
-    ${hint}${busy}${low}
+    <div class="w-hint">${hint}</div>${busy}${low}
     ${draftHtml(q, social, what, noun, done)}
     ${done ? doneHtml(q, noun) : stepsHtml(q, what, noun)}
+    ${!social && state.view === "feed" && q.seen && !done ? '<p class="w-seen">내 목록에서 본 글로 표시됨 <button type="button" class="linkish" data-act="unseen" title="목록에서 다시 초록 점(안 본 글)으로 보여요">안 본 글로 되돌리기</button></p>' : ""}
   </article>`;
+}
+
+// 답변 수에 따라 지금 달면 어떤지 (모르면 '확인 중')
+function answerHint(q) {
+  if (q.answer_count === 0) return '<p class="hint good">아직 답변이 없어요 — 먼저 달면 맨 위에 보여요</p>';
+  if (q.answer_count > 0) return `<p class="hint">이미 답변 ${q.answer_count}개 · 좋아요가 많은 답변이 위로 가요</p>`;
+  if (refreshing.has(q.id)) return '<p class="hint">답변 수 확인 중…</p>';
+  if (refreshTried.has(q.id)) return '<p class="hint">답변 수를 아직 못 읽었어요 — 새 창으로 열어 직접 확인해 주세요</p>';
+  return "";
+}
+
+// ---------------------------------------------------------------- 본 글 · 답변 수 바로 확인
+const refreshTried = new Set(); // 이 화면에서 한 번 확인한 글 (같은 글을 여러 번 읽지 않게)
+const refreshing = new Set();
+
+// 목록에서 직접 누른 질문 → 본 글 (직원마다 따로, 서버에 저장)
+function markSeen(q, seen = true) {
+  if (!q || q.kind !== "question" || !!q.seen === seen) return;
+  q.seen = seen;
+  api(`/api/questions/${encodeURIComponent(q.doc_id)}/seen`, { seen }).catch(() => {});
+  if (state.view === "feed") setRowsStatus(q.id);
+}
+
+// 답변 수를 아직 모르는 질문을 열면 그 질문 화면을 바로 한 번 읽어 채움
+async function refreshDetail(q) {
+  if (!q || q.kind !== "question" || q.answer_count != null || refreshTried.has(q.id)) return;
+  refreshTried.add(q.id);
+  refreshing.add(q.id);
+  paintWorkDetail(q);
+  let data = null;
+  try { data = await api(`/api/questions/${encodeURIComponent(q.doc_id)}/refresh`, {}); } catch (e) { /* 다음에 다시 */ }
+  refreshing.delete(q.id);
+  const fresh = data && data.item;
+  if (fresh) {
+    const keys = ["title", "body", "answer_count", "asked_at", "reward", "detail_fetched_at", "product", "score", "categories", "matches", "priority"];
+    const targets = [itemById(q.id)].filter(Boolean);
+    for (const g of exposureGroups || []) for (const x of g.posts) if (x.doc_id === q.doc_id) targets.push(x);
+    for (const t of targets) for (const k of keys) if (k in fresh) t[k] = fresh[k];
+    renderList({ keep: true });
+    markSelected();
+  }
+  paintWorkDetail(itemById(q.id) || q);
+}
+
+// 작업 칸 전체를 다시 그리지 않고 (쓰던 초안 보존) 제목·본문·답변 수 안내만 고침
+function paintWorkDetail(q) {
+  const card = $(`#work .work-card[data-id="${CSS.escape(q.id)}"]`);
+  if (!card) return;
+  const box = card.querySelector(".w-hint");
+  if (box) box.innerHTML = answerHint(q);
+  const a = card.querySelector(".w-title .title");
+  if (a && q.title && a.firstChild && a.firstChild.nodeType === Node.TEXT_NODE) a.firstChild.textContent = q.title;
+  const body = card.querySelector(".w-body");
+  if (body && q.body) body.innerHTML = emph(q.body, itemInfo(q).terms);
 }
 
 function draftHtml(q, social, what, noun, done) {
@@ -1169,6 +1230,7 @@ function setRowsStatus(id) {
 function markOpened(card) {
   const q = itemById(card.dataset.id);
   if (!q || q.status !== "new") return;
+  if (!q.seen) { q.seen = true; api(`/api/questions/${encodeURIComponent(q.doc_id)}/seen`, { seen: true }).catch(() => {}); }
   q.status = "opened";
   q.status_by = myName();
   card.dataset.status = "opened";
@@ -1328,6 +1390,8 @@ document.addEventListener("click", async (ev) => {
   }
   const row = ev.target.closest("#list .row[data-id]");
   if (row) {
+    // 직접 누른 글 → 본 글 (먼저 표시해야 작업 칸에 '안 본 글로 되돌리기'가 보임)
+    if (state.view === "feed" || state.view === "exposure") markSeen(itemById(row.dataset.id));
     openWork(row.dataset.id, { show: true });
     return;
   }
@@ -1391,6 +1455,11 @@ document.addEventListener("click", async (ev) => {
   const act = btn.dataset.act;
   try {
     if (act === "close") closeSheet();
+    else if (act === "unseen") {
+      markSeen(itemById(card.dataset.id), false);
+      btn.closest(".w-seen")?.remove();
+      toast("안 본 글로 되돌렸어요");
+    }
     else if (act === "answered" || act === "skipped" || act === "opened") {
       btn.disabled = true;
       await setStatus(card, act);
@@ -1474,6 +1543,21 @@ function bindFilter(sel, key, isCheck) {
   });
 }
 
+// 누르면 켜지고 꺼지는 버튼 (예: 안 본 글만)
+function bindToggle(sel, key) {
+  const el = $(sel);
+  if (!el) return;
+  const paint = () => el.setAttribute("aria-pressed", state[key] ? "true" : "false");
+  paint();
+  el.addEventListener("click", () => {
+    state[key] = !state[key];
+    paint();
+    saveFilters();
+    selectedId = null;
+    loadList();
+  });
+}
+
 // ---------------------------------------------------------------- 시작
 (async function init() {
   loadFilters();
@@ -1486,6 +1570,7 @@ function bindFilter(sel, key, isCheck) {
   bindFilter("#f-unanswered", "unanswered", true);
   bindFilter("#f-low", "low", true);
   bindFilter("#f-q", "q");
+  bindToggle("#f-unseen", "unseen");
   bindFilter("#x-unanswered", "expUnanswered", true);
   bindFilter("#x-mode", "expMode");
   bindSeg("#s-status");

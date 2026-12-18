@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -11,6 +12,13 @@ from pathlib import Path
 
 from .matcher import Matcher
 from .naver import KST, UNKNOWN_TITLE, NaverError, QuestionDetail, RawQuestion
+
+# 이 직원이 본 글인가: 직접 표시한 값, 없으면 내가 [질문 열기]·완료·건너뜀 한 글은 본 글 (인자: 직원 id 두 번)
+_SEEN_SQL = ("COALESCE((SELECT s.seen FROM seen s WHERE s.username=? AND s.doc_id=questions.doc_id), "
+             "CASE WHEN questions.status<>'new' AND questions.status_by=? THEN 1 ELSE 0 END)")
+
+# 제목 앞의 '질문 ' 표시 (여러 번 붙은 것도)
+_TITLE_LABEL_RE = re.compile(r"^(?:질문[\s\u00a0]+)+")
 
 STATUSES = ("new", "opened", "answered", "skipped")
 TODO_STATUSES = ("new", "opened")
@@ -204,6 +212,16 @@ CREATE TABLE IF NOT EXISTS answer_checks (
     note        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_answer_checks ON answer_checks(item_id, id);
+
+-- 직원마다 '본 글' (목록에서 눌러 본 질문). PC·폰 어디서 봐도 같게 서버에 둔다.
+-- seen=0 은 '안 본 글로 되돌리기'를 누른 것 (기록이 없으면 내가 [질문 열기]·완료한 글만 본 글로 침)
+CREATE TABLE IF NOT EXISTS seen (
+    username TEXT NOT NULL,
+    doc_id   TEXT NOT NULL,
+    seen     INTEGER NOT NULL DEFAULT 1,
+    at       TEXT NOT NULL,
+    PRIMARY KEY (username, doc_id)
+);
 """
 
 
@@ -317,6 +335,18 @@ class Store:
             if d.views is not None:
                 c.execute("INSERT INTO views_history (doc_id, checked_at, views) VALUES (?,?,?)", (doc_id, now_s, d.views))
 
+    def strip_title_labels(self) -> int:
+        """예전 상세 페이지 읽기에서 제목 앞에 붙은 '질문 ' 표시를 저장된 제목에서 뗀다. 고친 개수."""
+        n = 0
+        with self._conn() as c:
+            rows = c.execute("SELECT doc_id, title FROM questions WHERE title LIKE '질문 %' OR title LIKE '질문 %'").fetchall()
+            for r in rows:
+                new = _TITLE_LABEL_RE.sub("", r["title"])
+                if new and new != r["title"]:
+                    c.execute("UPDATE questions SET title=? WHERE doc_id=?", (new, r["doc_id"]))
+                    n += 1
+        return n
+
     def mark_detail_failed(self, doc_id: str, error: str, now: datetime | None = None) -> None:
         with self._conn() as c:
             c.execute(
@@ -389,8 +419,20 @@ class Store:
             c.execute("DELETE FROM exposure_checks WHERE checked_at < ?", (old,))
             c.execute("DELETE FROM exposure_ranks WHERE check_id NOT IN (SELECT id FROM exposure_checks)")
             c.execute("DELETE FROM views_history WHERE checked_at < ?", (old,))
+            c.execute("DELETE FROM seen WHERE doc_id NOT IN (SELECT doc_id FROM questions)")
             c.execute("DELETE FROM kv WHERE key LIKE 'api_calls:%' AND key < ?", (f"api_calls:{now - timedelta(days=40):%Y-%m-%d}",))
         return n
+
+    # ------------------------------------------------------------ 본 글 (직원별)
+
+    def set_seen(self, username: str, doc_id: str, seen: bool = True, now: datetime | None = None) -> bool:
+        """이 직원이 이 질문을 봤음/안 봤음으로 표시. 질문이 없으면 False."""
+        with self._conn() as c:
+            if not c.execute("SELECT 1 FROM questions WHERE doc_id=?", (doc_id,)).fetchone():
+                return False
+            c.execute("INSERT OR REPLACE INTO seen (username, doc_id, seen, at) VALUES (?,?,?,?)",
+                      (username or "", doc_id, 1 if seen else 0, iso(now or now_kst())))
+        return True
 
     # ------------------------------------------------------------ 화면용
 
@@ -868,7 +910,10 @@ class Store:
         sort: str = "priority",
         limit: int = 300,
         now: datetime | None = None,
+        seen_by: str | None = None,
+        unseen: bool = False,
     ) -> list[dict]:
+        """seen_by: 이 직원 기준으로 각 질문에 seen(본 글 여부)을 붙임. unseen: 안 본 글만."""
         now = now or now_kst()
         where, args = ["in_feed=1"], []
         if product:
@@ -901,12 +946,21 @@ class Store:
         if query:
             where.append("(title LIKE ? OR body LIKE ? OR snippet LIKE ?)")
             args += [f"%{query}%"] * 3
-        sql = "SELECT * FROM questions"
+        sql, sel_args = "SELECT * FROM questions", []
+        if seen_by is not None:
+            sql = f"SELECT *, {_SEEN_SQL} AS seen FROM questions"
+            sel_args = [seen_by, seen_by]
+            if unseen:
+                where.append(f"{_SEEN_SQL}=0")
+                args += [seen_by, seen_by]
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY CAST(doc_id AS INTEGER) DESC LIMIT 2000"
         with self._conn() as c:
-            rows = [_row_to_dict(r) for r in c.execute(sql, args).fetchall()]
+            rows = [_row_to_dict(r) for r in c.execute(sql, sel_args + args).fetchall()]
+        for r in rows:
+            if "seen" in r:
+                r["seen"] = bool(r["seen"])
         for r in rows:
             r["priority"] = priority(r, now)
         if sort == "priority":

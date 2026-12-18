@@ -422,6 +422,36 @@ def _myeongun_more(text: str, example_text: str) -> str | None:
     return None if new == text else new
 
 
+# 다른 제품 질문에도 흔한 단어 묶음 → 보조 카테고리 (혼자 걸리면 0점)
+_SUPPORT_CATS = {
+    "daksaren": ["크림·관리법", "병원·치료"],
+    "chidifit": ["치루·농양", "출혈·통증·가려움", "병원·수술", "생활 관리"],
+}
+
+
+def _support_categories(text: str, example_text: str) -> str | None:
+    """닥사렌 '병원·치료'(연고·피부과) 때문에 "치질 연고" 질문이 닥사렌에 걸리던 문제 등.
+    해당 카테고리 바로 아래에 `support: true` 한 줄을 넣는다. 이미 support 를 적어 둔 카테고리는 그대로."""
+    parts = split_products(text)
+    if parts is None:
+        return None
+    head, blocks, tail = parts
+    out = []
+    for pid, block in blocks:
+        for name in _SUPPORT_CATS.get(pid, []):
+            m = re.search(rf"^      - name: *['\"]?{re.escape(name)}['\"]? *(?:#.*)?\n", block, re.M)
+            if not m:
+                continue
+            rest = block[m.end() :]
+            end = re.search(r"^(?!        )", rest, re.M)  # 이 카테고리 항목이 끝나는 곳 (들여쓰기가 줄어든 줄)
+            if re.search(r"^        support:", rest[: end.start() if end else len(rest)], re.M):
+                continue
+            block = block[: m.end()] + "        support: true\n" + block[m.end() :]
+        out.append((pid, block))
+    new = join_products(head, out, tail)
+    return None if new == text else new
+
+
 # 설정 파일과 함께 DB 에 저장된 값도 한 번 고친다 (키: 설정 업데이트 키)
 STORE_MIGRATIONS: dict[str, Callable[[Store], None]] = {"2026-10-sinui-split": _sinui_seeds}
 
@@ -445,6 +475,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[str, str], str | None]]] = [
     ("2026-10-cafe-more", "신의소리·명연당 카페 검색어 추가, 카페 검색어당 글 100개", _cafe_more),
     ("2026-10-calc-tools", "명연당·명운연구소 AI 초안이 명연당 계산(만세력·이름 판정)을 씀", _calc_tools),
     ("2026-10-myeongun-more", "명운연구소 지식iN 검색어·문장 패턴·출산택일 추가", _myeongun_more),
+    ("2026-12-support-cats", "닥사렌·치디핏: 연고·피부과·변비처럼 흔한 단어 묶음은 보조 분류로 (혼자서는 0점)", _support_categories),
 ]
 
 

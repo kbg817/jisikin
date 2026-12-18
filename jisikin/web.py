@@ -18,7 +18,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import auth, link
 from . import config as config_mod
-from .collector import collect, effective_interval, estimate_api_calls_per_day, resolve_mode
+from .collector import collect, effective_interval, estimate_api_calls_per_day, make_client, resolve_mode
 from .config import AppConfig, ConfigError
 from .diagnose import run_diagnostics
 from .calc import CalcUnavailable, calc_status
@@ -27,12 +27,13 @@ from .exposure import all_targets, check_exposure
 from . import hanja as hanja_mod
 from .keywords import SOURCE_LABELS, due_products, ensure_default_seeds, generate_for_product, save_seed_settings, seed_settings
 from .matcher import Matcher
+from .naver import NaverError
 from .migrations import migrate_config
 from .searchad import compact
 from .cafe import collect_cafe
 from .social import PLATFORMS, YouTubeBudget, collect_social, social_matcher, social_status
 from .tracker import check_answers
-from .storage import STATUSES, TODO_STATUSES, ApiBudget, Store, from_iso, iso, now_kst
+from .storage import STATUSES, TODO_STATUSES, ApiBudget, Store, from_iso, iso, now_kst, priority
 
 API_DAILY_LIMIT = 25000
 EXAMPLE_CHANNELS = {"kin": "지식iN 답변", "youtube": "유튜브 댓글", "cafe": "카페 댓글"}  # AI 초안 예시는 채널별로 따로
@@ -50,6 +51,7 @@ class AppState:
         self.store = Store(db_path)
         migrate_config(self.config_path, self.store, log=self.log)  # 예전에 복사한 config.yaml 에 새 제품 등 반영 (한 번만)
         self._pause_once(existing)
+        self._fix_titles_once()
         self.cfg: AppConfig = self.load_cfg()
         self._default_seeds()
         self.running = False
@@ -67,6 +69,7 @@ class AppState:
         self._force_cafe = False
         self._force_track = False
         self._pending_keywords: list[str] = []
+        self._detail_tries: dict[str, datetime] = {}  # 글을 열 때 질문 화면을 바로 읽은 시각 (같은 글은 10분에 한 번)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         # 오래된 카페 글을 먼저 정리 (쌓여 있으면 아래 재분류·화면이 느려짐)
@@ -98,6 +101,26 @@ class AppState:
                 self.store.set_product_paused(pid, True)
             self.log("제품 수집 멈춤: 명운연구소, 세이프맘 탄소매트 ([설정] > 제품 수집에서 다시 켤 수 있음)")
         self.store.kv_set(mark, iso(now_kst()))
+
+    def _fix_titles_once(self) -> None:
+        """한 번: 저장된 질문 제목 앞의 '질문 ' 표시 떼기 (네이버 질문 화면이 바뀌면서 같이 저장됐던 것)."""
+        mark = "migration:2026-12-title-label"
+        if self.store.kv_get(mark):
+            return
+        n = self.store.strip_title_labels()
+        if n:
+            self.log(f"질문 제목 정리: 앞에 붙은 '질문' 글자 {n:,}개 뗌")
+        self.store.kv_set(mark, iso(now_kst()))
+
+    def allow_detail_refresh(self, doc_id: str) -> bool:
+        now = now_kst()
+        last = self._detail_tries.get(doc_id)
+        if last and now - last < timedelta(minutes=10):
+            return False
+        if len(self._detail_tries) > 2000:
+            self._detail_tries.clear()
+        self._detail_tries[doc_id] = now
+        return True
 
     def set_paused(self, product_id: str, paused: bool) -> None:
         self.store.set_product_paused(product_id, paused)
@@ -622,6 +645,16 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             },
         )
 
+    QUESTION_KEYS = (
+        "doc_id url title snippet body answer_count reward asked_at first_seen product score "
+        "categories matches status status_by status_changed_at draft draft_calc priority detail_fetched_at seen"
+    ).split()
+
+    def question_item(r: dict) -> dict:
+        item = {k: r.get(k) for k in QUESTION_KEYS}
+        item["body"] = (r.get("body") or "")[:600]
+        return item
+
     @app.get("/api/questions")
     def api_questions():
         a = request.args
@@ -634,17 +667,39 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             max_age_days=state.cfg.settings.max_age_days,
             query=(a.get("q") or "").strip(),
             sort=a.get("sort", "priority"),
+            seen_by=g.user["username"],
+            unseen=a.get("unseen") == "1",
         )
-        keep = (
-            "doc_id url title snippet body answer_count reward asked_at first_seen product score "
-            "categories matches status status_by status_changed_at draft draft_calc priority detail_fetched_at"
-        ).split()
-        items = []
-        for r in rows:
-            item = {k: r.get(k) for k in keep}
-            item["body"] = (r.get("body") or "")[:600]
-            items.append(item)
-        return jsonify(items=items)
+        return jsonify(items=[question_item(r) for r in rows])
+
+    @app.post("/api/questions/<doc_id>/seen")
+    def api_seen(doc_id: str):
+        """목록에서 누른 질문을 '본 글'로 (직원마다 따로). seen: false 면 안 본 글로 되돌림."""
+        require_api_header()
+        seen = (request.get_json(silent=True) or {}).get("seen", True) is not False
+        if not state.store.set_seen(g.user["username"], doc_id, seen):
+            return jsonify(error="질문을 찾을 수 없습니다"), 404
+        return jsonify(ok=True, seen=seen)
+
+    @app.post("/api/questions/<doc_id>/refresh")
+    def api_refresh_detail(doc_id: str):
+        """글을 열었는데 답변 수를 아직 모를 때: 그 질문 화면을 바로 한 번 읽어 답변 수·본문을 채운다."""
+        require_api_header()
+        q = state.store.get(doc_id)
+        if not q:
+            return jsonify(error="질문을 찾을 수 없습니다"), 404
+        if q.get("answer_count") is None and state.cfg.settings.fetch_details and state.allow_detail_refresh(doc_id):
+            try:
+                detail = make_client(state.cfg, state.store).fetch_detail(q["url"])
+            except NaverError as e:
+                return jsonify(ok=False, error=f"질문 화면을 읽지 못했어요: {e}")
+            state.store.update_detail(doc_id, detail)
+            state.store.classify(Matcher(state.cfg.products), [doc_id])
+            q = state.store.get(doc_id) or q
+        q["priority"] = priority(q, now_kst())
+        item = question_item(q)
+        item.pop("seen", None)  # 본 글 여부는 목록에 있는 값 그대로
+        return jsonify(ok=True, item=item)
 
     def question_product(q: dict):
         cfg = state.cfg

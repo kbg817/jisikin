@@ -329,3 +329,25 @@ def test_myeongun_more_keywords_category_guide():
     for title in ["남자아이 이름 좀 지어주세요", "제왕절개 날짜 잡으려는데요", "여자이름 추천 부탁"]:
         assert Matcher.best(m.classify(title)) is not None and any(
             x.product_id == "myeongun" and x.relevant for x in m.classify(title)), title
+
+
+def test_support_categories_marked_once_keeping_user_choice():
+    """닥사렌·치디핏의 흔한 단어 묶음에 support: true 를 한 번 넣는다. 직접 적어 둔 support 값은 그대로."""
+    from jisikin.migrations import _support_categories
+
+    example = EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8")
+    old = example.replace("        support: true\n", "")
+    assert not any(c.support for p in parse_config(old).products for c in p.categories)
+    new = _support_categories(old, example)
+    assert new == example and _support_categories(new, example) is None
+    cfg = parse_config(new)
+    support = {(p.id, c.name) for p in cfg.products for c in p.categories if c.support}
+    assert support == {("daksaren", "크림·관리법"), ("daksaren", "병원·치료"), ("chidifit", "치루·농양"),
+                       ("chidifit", "출혈·통증·가려움"), ("chidifit", "병원·수술"), ("chidifit", "생활 관리")}
+    m = Matcher(cfg.products)
+    assert not any(x.product_id == "daksaren" and x.relevant for x in m.classify("치핵에 치질 연고"))
+    # 사용자가 false 로 적어 둔 카테고리는 건드리지 않음
+    mine = old.replace("      - name: 병원·치료\n", "      - name: 병원·치료\n        support: false\n", 1)
+    kept = parse_config(_support_categories(mine, example))
+    assert not next(c for c in kept.product("daksaren").categories if c.name == "병원·치료").support
+    assert next(c for c in kept.product("daksaren").categories if c.name == "크림·관리법").support

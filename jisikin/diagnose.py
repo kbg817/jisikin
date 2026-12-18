@@ -79,7 +79,7 @@ def run_diagnostics(
                 ok = False
             views = f"{d.views:,}" if d.views is not None else "모름"
             lines.append(
-                f"[{'OK' if good else '??'}] 상세 페이지: 제목={'O' if d.title else 'X'} "
+                f"[{'OK' if good else '??'}] 상세 페이지: 제목={repr(d.title[:30]) if d.title else 'X'} "
                 f"본문={'O' if d.body else 'X'} 답변수={answers} 작성일={asked} 조회수={views} 내공={d.reward or '-'}"
             )
             if not good or d.views is None:

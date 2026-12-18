@@ -131,3 +131,51 @@ def test_require_keyword_uses_categories_only_for_sorting(example_cfg):
     m = Matcher(example_cfg.products)
     sinui = next(x for x in m.classify("결혼운 궁금해요", "배우자운도요") if x.product_id == "sinui")
     assert sinui.score >= 2 and not sinui.relevant and "결혼·궁합" in sinui.categories
+
+
+def test_support_category_counts_only_with_core_words():
+    """보조 카테고리(연고·피부과 등)는 혼자 걸리면 0점, 제품 키워드나 핵심 카테고리와 같이 있을 때만 셈."""
+    p = make(keywords=["건선"], categories=[
+        Category(name="모공각화증", keywords=["팔 닭살"]),
+        Category(name="병원·치료", keywords=["연고", "피부과"], support=True),
+    ])
+    m = Matcher([p])
+    assert m.classify("치질 연고 추천해주세요") == []  # 보조 단어만 → 0점
+    assert m.classify("피부과 가봐야 할까요", "연고 발라도 안 나아요") == []
+    with_cat = m.classify("팔 닭살 연고 뭐 바르세요?")[0]
+    assert with_cat.relevant and with_cat.score == 4 and with_cat.categories == ["모공각화증", "병원·치료"]
+    assert "연고" in with_cat.terms
+    with_kw = m.classify("건선에 바르는 연고", "")[0]
+    assert with_kw.score == 5 and "병원·치료" in with_kw.categories
+
+
+@pytest.mark.parametrize(
+    "title, product",
+    [
+        ("치질 연고를 바르면 튀어나온 치핵이 들어가나요?", "daksaren"),  # '연고' 때문에 닥사렌에 걸리던 질문
+        ("치핵에 치질 연고", "daksaren"),
+        ("피부과 레이저 가격 얼마예요?", "daksaren"),
+        ("두피 건선 긁으면 피가 나요", "chidifit"),  # '피가 나' 때문에 치디핏에 걸리던 닥사렌 질문
+        ("모공각화증 여드름 고름", "chidifit"),
+        ("건선 연고 바르고 변비", "chidifit"),
+    ],
+)
+def test_example_config_support_words_alone_do_not_leak(example_cfg, title, product):
+    m = Matcher(example_cfg.products)
+    assert not any(x.product_id == product and x.relevant for x in m.classify(title)), title
+
+
+def test_example_config_support_words_still_count_with_core(example_cfg):
+    m = Matcher(example_cfg.products)
+    dak = {x.product_id: x for x in m.classify("건선에 스테로이드 연고 계속 써도 되나요?")}["daksaren"]
+    assert dak.relevant and "병원·치료" in dak.categories
+    chi = {x.product_id: x for x in m.classify("치질 수술 후기 궁금해요")}["chidifit"]
+    assert chi.relevant and "병원·수술" in chi.categories
+
+
+def test_support_must_be_true_or_false():
+    text = "products:\n  - id: p\n    name: P\n    categories:\n      - name: c\n        support: 네\n        keywords: [a]\n"
+    with pytest.raises(ConfigError):
+        parse_config(text)
+    ok = parse_config(text.replace("support: 네", "support: true"))
+    assert ok.products[0].categories[0].support is True
