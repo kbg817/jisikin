@@ -88,6 +88,8 @@ class Product:
     answer_guide: str = ""
     kin_guide: str = ""  # 지식iN 답변에만 쓰는 추가 지침 (예시·공통 원칙보다 우선, 유튜브·카페 댓글에는 안 씀)
     kin_banned: list[str] = field(default_factory=list)  # 지식iN 초안에 들어가면 AI 가 다시 고쳐 쓰는 표현
+    youtube_guide: str = ""  # 유튜브 댓글·쓰레드 답글에만 쓰는 지침 (공통 원칙·예시보다 우선)
+    cafe_guide: str = ""  # 카페 댓글에만 쓰는 지침 (공통 원칙·예시보다 우선)
     exposure: Exposure = field(default_factory=Exposure)
     social: Social = field(default_factory=Social)
     cafe: Social = field(default_factory=Social)  # 네이버 카페 글 검색어 (비워두면 카페는 찾지 않음)
@@ -393,6 +395,8 @@ def parse_config(text: str) -> AppConfig:
                 answer_guide=str(rp.get("answer_guide") or "").strip(),
                 kin_guide=str(rp.get("kin_guide") or "").strip(),
                 kin_banned=_str_list(rp.get("kin_banned"), f"{where}.kin_banned"),
+                youtube_guide=str(rp.get("youtube_guide") or "").strip(),
+                cafe_guide=str(rp.get("cafe_guide") or "").strip(),
                 exposure=exposure,
                 calc_tools=list(dict.fromkeys(calc_tools)),
                 max_bytes=max_bytes,
@@ -408,6 +412,23 @@ def with_paused(cfg: AppConfig, paused_ids) -> AppConfig:
     ids = set(paused_ids or [])
     every = cfg.products + cfg.paused
     return replace(cfg, products=[p for p in every if p.id not in ids], paused=[p for p in every if p.id in ids])
+
+
+# [답변 예시] 화면의 'AI 지시문'이 바꾸는 제품 항목 (채널 → Product 필드)
+PROMPT_FIELDS = {"kin": "kin_guide", "youtube": "youtube_guide", "cafe": "cafe_guide"}
+
+
+def with_prompts(cfg: AppConfig, prompts: dict) -> AppConfig:
+    """화면에서 저장한 AI 지시문으로 제품 지침을 덮어쓴 설정. prompts: {(channel, product_id): text}
+    저장한 적 없는 칸은 설정 파일 값 그대로, 비워서 저장한 칸은 지침 없음."""
+    if not prompts:
+        return cfg
+
+    def apply(p: Product) -> Product:
+        changes = {f: prompts[(ch, p.id)] for ch, f in PROMPT_FIELDS.items() if (ch, p.id) in prompts}
+        return replace(p, **changes) if changes else p
+
+    return replace(cfg, products=[apply(p) for p in cfg.products], paused=[apply(p) for p in cfg.paused])
 
 
 def ensure_config_file(path: Path = CONFIG_PATH) -> Path:

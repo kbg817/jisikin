@@ -500,6 +500,24 @@ class Store:
                 (key, json.dumps(value, ensure_ascii=False)),
             )
 
+    # --- AI 지시문 ([답변 예시] 화면에서 제품·채널마다 저장)
+    def get_prompt(self, channel: str, product_id: str) -> dict | None:
+        """{text, by, at, prev} — 저장한 적 없으면 None (설정 파일 값을 씀)."""
+        return self.kv_get(f"prompt:{channel}:{product_id}")
+
+    def set_prompt(self, channel: str, product_id: str, text: str, by: str, prev: str) -> None:
+        self.kv_set(f"prompt:{channel}:{product_id}", {"text": text, "by": by, "at": iso(now_kst()), "prev": prev})
+
+    def prompts(self) -> dict[tuple[str, str], str]:
+        """저장한 AI 지시문 전체: {(channel, product_id): text}"""
+        with self._conn() as c:
+            rows = c.execute("SELECT key, value FROM kv WHERE key LIKE 'prompt:%'").fetchall()
+        out = {}
+        for r in rows:
+            _, channel, pid = r["key"].split(":", 2)
+            out[(channel, pid)] = str((json.loads(r["value"]) or {}).get("text") or "")
+        return out
+
     def kv_update(self, key: str, fn, default=None):
         """읽고-고치고-쓰기를 한 번에 (여러 직원이 동시에 눌러도 값이 빠지지 않게)."""
         with self._lock:

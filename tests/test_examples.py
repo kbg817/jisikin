@@ -152,3 +152,55 @@ def test_social_prompt_uses_youtube_examples(example_cfg):
     assert "실제 댓글 예시" in user
     plain_system, plain_user = build_social_prompt(example_cfg, product, post)
     assert "실제 댓글 예시" not in plain_system and "실제 댓글 예시" not in plain_user
+
+
+def test_ai_prompt_saved_per_product_and_channel(web, tmp_path):
+    from jisikin.drafter import build_prompt, build_social_prompt
+    from jisikin.web import AppState
+
+    state, client = web
+    sinui_config = state.cfg.product("sinui").kin_guide
+    assert sinui_config  # 예시 설정의 신의소리 지식iN 지침
+    prompts = {p["id"]: p["prompts"] for p in client.get("/api/examples").get_json()["products"]}
+    assert prompts["sinui"]["kin"]["source"] == "config" and prompts["sinui"]["kin"]["text"] == sinui_config
+    assert prompts["daksaren"]["kin"]["source"] == "none" and prompts["daksaren"]["youtube"]["text"] == ""
+
+    # 닥사렌 지식iN 지시문 저장 → 바로 초안에 들어감
+    r = client.post("/api/prompts", json={"product": "daksaren", "channel": "kin", "text": "  질문자 상황에 먼저 공감한다.\r\n광고 말투 금지.  "}, headers=H)
+    assert r.status_code == 200
+    saved = r.get_json()["prompts"]["kin"]
+    assert saved["source"] == "saved" and saved["text"] == "질문자 상황에 먼저 공감한다.\n광고 말투 금지." and saved["prev"] == ""
+    dak = state.cfg.product("daksaren")
+    system, user = build_prompt(state.cfg, dak, {"title": "두피 건선", "body": "가려워요"})
+    assert "질문자 상황에 먼저 공감한다." in system and "지식iN 답변 지침 — 가장 우선" in system
+    assert "검수 기준으로 스스로 확인" in user
+
+    # 신의소리 지침을 비워서 저장하면 설정 파일 지침도 안 씀 (되돌릴 글로 남음)
+    r = client.post("/api/prompts", json={"product": "sinui", "channel": "kin", "text": ""}, headers=H).get_json()
+    assert r["prompts"]["kin"]["text"] == "" and r["prompts"]["kin"]["prev"] == sinui_config
+    assert state.cfg.product("sinui").kin_guide == ""
+
+    # 유튜브·카페 댓글 지시문은 각자 초안에만
+    client.post("/api/prompts", json={"product": "daksaren", "channel": "youtube", "text": "영상 속 한 장면을 콕 집어 반응한다."}, headers=H)
+    client.post("/api/prompts", json={"product": "daksaren", "channel": "cafe", "text": "글쓴이 고민에 먼저 답한다."}, headers=H)
+    dak = state.cfg.product("daksaren")
+    yt, yt_user = build_social_prompt(state.cfg, dak, {"platform": "youtube", "title": "t", "body": "b"})
+    th, _ = build_social_prompt(state.cfg, dak, {"platform": "threads", "title": "t", "body": "b"})
+    cf, _ = build_social_prompt(state.cfg, dak, {"platform": "cafe", "title": "t", "body": "b"})
+    assert "영상 속 한 장면" in yt and "영상 속 한 장면" in th and "글쓴이 고민" not in yt
+    assert "글쓴이 고민에 먼저 답한다." in cf and "영상 속 한 장면" not in cf
+    assert "유튜브 댓글 지침 — 가장 우선" in yt and "스스로 확인" in yt_user
+    assert "질문자 상황에 먼저 공감" not in yt  # 지식iN 지시문은 댓글에 안 씀
+
+    # 서버를 다시 켜도 그대로, 설정 파일을 저장해도 그대로
+    again = AppState(state.config_path, tmp_path / "db.sqlite", env_path=tmp_path / ".env", data_dir=tmp_path)
+    assert again.cfg.product("daksaren").kin_guide == "질문자 상황에 먼저 공감한다.\n광고 말투 금지."
+    assert again.cfg.product("sinui").kin_guide == ""
+    again.save_config(state.config_path.read_text(encoding="utf-8"))
+    assert again.cfg.product("daksaren").youtube_guide == "영상 속 한 장면을 콕 집어 반응한다."
+
+    # 잘못된 요청
+    assert client.post("/api/prompts", json={"product": "none", "channel": "kin", "text": "x"}, headers=H).status_code == 404
+    assert client.post("/api/prompts", json={"product": "daksaren", "channel": "x", "text": "x"}, headers=H).status_code == 400
+    assert client.post("/api/prompts", json={"product": "daksaren", "channel": "kin", "text": "가" * 5001}, headers=H).status_code == 400
+    assert client.post("/api/prompts", json={"product": "daksaren", "channel": "kin", "text": "x"}).status_code in (400, 403)

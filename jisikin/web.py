@@ -36,6 +36,7 @@ from .storage import STATUSES, TODO_STATUSES, ApiBudget, Store, from_iso, iso, n
 
 API_DAILY_LIMIT = 25000
 EXAMPLE_CHANNELS = {"kin": "지식iN 답변", "youtube": "유튜브 댓글", "cafe": "카페 댓글"}  # AI 초안 예시는 채널별로 따로
+MAX_PROMPT_CHARS = 5000  # [답변 예시] AI 지시문 최대 길이
 KRW_PER_USD = 1400  # 화면에 원화로 대략 보여줄 때만 쓰는 환율
 
 
@@ -84,7 +85,8 @@ class AppState:
     def load_cfg(self, cfg: AppConfig | None = None) -> AppConfig:
         """설정 파일 + [설정] > 제품 수집에서 멈춘 제품 (멈춘 제품은 수집·분류·탭에서 빠짐)."""
         cfg = cfg or config_mod.load_config(self.config_path)
-        return config_mod.with_paused(cfg, self.store.paused_products())
+        # + [답변 예시]에서 저장한 AI 지시문 (저장한 칸은 설정 파일의 지침보다 우선)
+        return config_mod.with_prompts(config_mod.with_paused(cfg, self.store.paused_products()), self.store.prompts())
 
     def _pause_once(self, existing: bool) -> None:
         """운영 중인 서버에서 한 번: 명운연구소·세이프맘 탄소매트 수집 멈춤 (2026-12 요청). 새로 설치하면 건너뜀."""
@@ -1058,6 +1060,40 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     def examples_page():
         return render_template("examples.html")
 
+    def prompt_payload(p) -> dict:
+        """제품의 채널별 AI 지시문: 지금 쓰는 글, 어디서 온 글인지(saved/config/none), 마지막 저장, 되돌릴 글이 있는지."""
+        out = {}
+        for ch, fld in config_mod.PROMPT_FIELDS.items():
+            saved = state.store.get_prompt(ch, p.id)
+            text = getattr(p, fld)
+            out[ch] = {
+                "text": text,
+                "source": "saved" if saved else ("config" if text else "none"),
+                "by_name": people().get(saved["by"], saved["by"]) if saved else "",
+                "at": saved["at"] if saved else "",
+                "prev": saved.get("prev", "") if saved else "",
+            }
+        return out
+
+    @app.post("/api/prompts")
+    @admin_required
+    def api_prompts_save():
+        require_api_header()
+        data = request.get_json(silent=True) or {}
+        product, channel = state.cfg.product(str(data.get("product") or "")), data.get("channel")
+        if not product:
+            return jsonify(error="제품을 찾을 수 없습니다"), 404
+        if channel not in config_mod.PROMPT_FIELDS:
+            return jsonify(error="잘못된 요청"), 400
+        text = str(data.get("text") or "").replace("\r\n", "\n").strip()
+        if len(text) > MAX_PROMPT_CHARS:
+            return jsonify(error=f"지시문은 {MAX_PROMPT_CHARS:,}자까지 넣을 수 있어요"), 400
+        prev = getattr(product, config_mod.PROMPT_FIELDS[channel])
+        state.store.set_prompt(channel, product.id, text, by=g.user["username"], prev=prev)
+        state.cfg = state.load_cfg()
+        state.log(f"AI 지시문 저장: {product.name} {EXAMPLE_CHANNELS[channel]} ({len(text)}자)")
+        return jsonify(ok=True, prompts=prompt_payload(state.cfg.product(product.id)))
+
     @app.get("/api/examples")
     @admin_required
     def api_examples():
@@ -1070,7 +1106,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             channels=[{"id": k, "name": v} for k, v in EXAMPLE_CHANNELS.items()],
             products=[
                 {"id": p.id, "name": p.name, "color": p.color,
-                 "starred": {ch: state.store.starred_count(p.id, ch) for ch in EXAMPLE_CHANNELS}}
+                 "starred": {ch: state.store.starred_count(p.id, ch) for ch in EXAMPLE_CHANNELS},
+                 "prompts": prompt_payload(p), "guide": p.answer_guide}
                 for p in cfg.products
             ],
             items=[example_payload(ex) for ex in items if cfg.product(ex["product"])],
