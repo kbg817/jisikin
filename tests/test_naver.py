@@ -351,3 +351,23 @@ def test_unknown_title_is_replaced_when_real_title_arrives():
     store.upsert_raw(RawQuestion(doc_id="1", url=url, title="진짜 제목"), "노출:y", feed=False)
     store.upsert_raw(RawQuestion(doc_id="1", url=url, title="(제목 확인 중)"), "노출:z", feed=False)
     assert store.get("1")["title"] == "진짜 제목"
+
+
+@pytest.mark.parametrize(
+    "html, title",
+    [
+        # 바뀐 네이버 질문 화면: 제목 칸 안의 '질문' 아이콘 글자
+        ('<div class="endTitleSection"><span class="iconQuestion">질문</span> 치질 연고를 바르면 들어가나요?</div>',
+         "치질 연고를 바르면 들어가나요?"),
+        ('<div class="c-heading__title"><div class="title"><span class="blind">질문</span>건선 크림 추천</div></div>',
+         "건선 크림 추천"),
+        # 표시가 글자로 붙어 있어도 og:title 과 비교해 뗌
+        ('<html><head><meta property="og:title" content="모공각화증 닭살 피부 : 지식iN"></head>'
+         '<body><div class="endTitleSection">질문 모공각화증 닭살 피부</div></body></html>', "모공각화증 닭살 피부"),
+        # 원래 '질문'으로 시작하는 제목은 그대로, 강조 글자도 그대로
+        ('<div class="endTitleSection">질문 있어요 건선이요</div>', "질문 있어요 건선이요"),
+        ('<div class="c-heading__title"><div class="title">팔 <b>닭살</b> 크림</div></div>', "팔 닭살 크림"),
+    ],
+)
+def test_parse_detail_title_without_question_label(html, title):
+    assert parse_detail(html, NOW).title == title

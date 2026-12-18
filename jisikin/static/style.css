@@ -234,7 +234,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .row {
   display: block; width: 100%; text-align: left; font: inherit; color: var(--text);
   border: 0; border-bottom: 1px solid var(--divider); background: var(--panel);
-  padding: 14px 18px; cursor: pointer;
+  padding: 14px 18px 14px 24px; cursor: pointer;
 }
 .row:last-child { border-bottom: 0; }
 .row:hover { background: var(--sunk); }
@@ -245,7 +245,15 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .pdot { display: inline-flex; align-items: center; gap: 6px; }
 .pdot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--faint)); flex: none; }
 .zero, .new-txt { color: var(--accent); font-weight: 700; }
-.row.opened .r-title, .row.done .r-title { color: var(--muted); font-weight: 500; }
+.row.opened .r-title, .row.done .r-title, .row.seen .r-title { color: var(--muted); font-weight: 500; }
+/* 본 글 표시 (직원마다 따로): 안 본 글 = 초록 점 + 굵은 제목 */
+.row { position: relative; }
+.unseen-dot { position: absolute; left: 9px; top: 22px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.seen-txt, .unk { color: var(--faint); }
+.btn.toggle { display: inline-flex; align-items: center; gap: 6px; }
+.btn.toggle .unseen-dot { position: static; flex: none; }
+.btn.toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); font-weight: 700; }
+.w-seen { margin-top: 12px; font-size: 13px; color: var(--faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .row.low { opacity: .72; }
 .row.has-thumb { display: flex; gap: 14px; align-items: flex-start; }
 .r-main { display: block; flex: 1; min-width: 0; }
@@ -609,7 +617,8 @@ textarea.config {
   .pills::-webkit-scrollbar, .chips::-webkit-scrollbar { display: none; }
   .chips { margin-top: -4px; }
   .tab, .chip { flex: none; }
-  .row { padding: 14px 16px; }
+  .row { padding: 14px 16px 14px 22px; }
+  .unseen-dot { left: 8px; }
   .thumb { width: 96px; }
   .xrow { gap: 10px; }
   .rank-num { width: 26px; font-size: 19px; }

@@ -199,3 +199,30 @@ def test_daily_goal_per_staff(server):
     meta_admin = admin.get("/api/meta").get_json()
     assert [g["name"] for g in meta_admin["goals"]] == ["김직원", "이직원"]
     assert [s["username"] for s in meta_admin["answer_stats"]] == ["kim"]
+
+
+def test_seen_is_per_staff(server):
+    """본 글 표시는 직원마다 따로: 김직원이 본 글이 이직원 목록에선 안 본 글."""
+    state, app = server
+    from jisikin.auth import hash_password
+
+    for u, n in (("kim", "김직원"), ("lee", "이직원")):
+        state.store.save_user(u, n, hash_password("pw1234"))
+    kim, lee = app.test_client(), app.test_client()
+    assert login(kim, "kim", "pw1234").status_code == 302 and login(lee, "lee", "pw1234").status_code == 302
+
+    def seen(c, **q):
+        items = c.get("/api/questions", query_string=q).get_json()["items"]
+        return {i["doc_id"]: i["seen"] for i in items}
+
+    assert seen(kim) == {"1": False, "2": False}
+    assert kim.post("/api/questions/1/seen", json={}, headers=H).get_json() == {"ok": True, "seen": True}
+    assert seen(kim) == {"1": True, "2": False} and seen(lee) == {"1": False, "2": False}
+    assert list(seen(kim, unseen="1")) == ["2"]
+    # [질문 열기]로 내가 연 글은 본 글, 되돌리면 다시 안 본 글
+    lee.post("/api/questions/2/status", json={"status": "opened"}, headers=H)
+    assert seen(lee) == {"1": False, "2": True} and seen(kim)["2"] is False
+    lee.post("/api/questions/2/seen", json={"seen": False}, headers=H)
+    assert seen(lee)["2"] is False and state.store.get("2")["status"] == "opened"
+    assert kim.post("/api/questions/999/seen", json={}, headers=H).status_code == 404
+    assert kim.post("/api/questions/1/seen", json={}).status_code == 403  # 다른 사이트에서 보낸 요청 막기

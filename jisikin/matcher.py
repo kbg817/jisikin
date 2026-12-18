@@ -3,6 +3,8 @@
 점수 규칙 (제품별로 따로 계산):
   제품 키워드  : 제목에 있으면 3점, 본문에만 있으면 2점
   카테고리     : 제목에 있으면 2점, 본문에만 있으면 1점
+  보조 카테고리(support: true) : 제품 키워드나 핵심 카테고리 단어가 함께 있을 때만 위처럼 셈
+      예) 닥사렌 '병원·치료'(연고·피부과)는 "치질 연고" 처럼 혼자 걸리면 0점
   score >= min_score 이면 그 제품의 '관련 질문'.
 """
 from __future__ import annotations
@@ -54,7 +56,7 @@ class Match:
 class _CompiledProduct:
     product: Product
     keywords: list[tuple[str, re.Pattern]]
-    categories: list[tuple[str, list[re.Pattern]]]
+    categories: list[tuple[str, list[re.Pattern], bool]]  # (이름, 단어들, 보조 여부)
     masks: list[re.Pattern]
     blocks: list[re.Pattern]
 
@@ -73,7 +75,7 @@ class Matcher:
                 _CompiledProduct(
                     product=p,
                     keywords=[(k, compile_pattern(k)) for k in p.keywords],
-                    categories=[(c.name, [compile_pattern(k) for k in c.keywords]) for c in p.categories],
+                    categories=[(c.name, [compile_pattern(k) for k in c.keywords], c.support) for c in p.categories],
                     masks=masks,
                     blocks=blocks,
                 )
@@ -107,35 +109,36 @@ class Matcher:
         keywords: list[str] = []
         terms: list[str] = []
 
-        def find(pat: re.Pattern) -> tuple[bool, bool]:
+        def find(pat: re.Pattern) -> tuple[str, str]:
+            """(제목에서 찾은 문구, 본문에서 찾은 문구) — 제목에 있으면 본문은 안 봄."""
             mt = pat.search(title)
             if mt:
-                _add_term(terms, mt.group(0))
-                return True, False
+                return mt.group(0), ""
             mb = pat.search(body)
-            if mb:
-                _add_term(terms, mb.group(0))
-                return False, True
-            return False, False
+            return "", (mb.group(0) if mb else "")
 
         for raw, pat in cp.keywords:
             in_title, in_body = find(pat)
-            if in_title:
-                score += W_KEYWORD_TITLE
+            if in_title or in_body:
+                score += W_KEYWORD_TITLE if in_title else W_KEYWORD_BODY
                 keywords.append(raw)
-            elif in_body:
-                score += W_KEYWORD_BODY
-                keywords.append(raw)
+                _add_term(terms, in_title or in_body)
 
+        hits = []  # (이름, 보조 여부, 제목에 있나, 찾은 문구들)
+        for name, pats, support in cp.categories:
+            found = [find(p) for p in pats]
+            if any(t or b for t, b in found):
+                hits.append((name, support, any(t for t, _ in found), [t or b for t, b in found if t or b]))
+        # 보조 카테고리는 제품 키워드나 핵심 카테고리가 하나라도 걸렸을 때만 센다
+        core = bool(keywords) or any(not support for _, support, _, _ in hits)
         title_cats, body_cats = [], []
-        for name, pats in cp.categories:
-            hits = [find(p) for p in pats]
-            if any(t for t, _ in hits):
-                score += W_CATEGORY_TITLE
-                title_cats.append(name)
-            elif any(b for _, b in hits):
-                score += W_CATEGORY_BODY
-                body_cats.append(name)
+        for name, support, in_title, found_terms in hits:
+            if support and not core:
+                continue
+            score += W_CATEGORY_TITLE if in_title else W_CATEGORY_BODY
+            (title_cats if in_title else body_cats).append(name)
+            for t in found_terms:
+                _add_term(terms, t)
 
         return Match(
             product_id=cp.product.id,

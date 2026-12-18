@@ -190,3 +190,16 @@ def test_collect_stops_after_repeated_connection_failures(example_cfg):
     s = collect(example_cfg, store, client=client, log=lambda m: None)
     assert len(client.web_calls) == 3
     assert "연속 실패" in s.errors[-1]
+
+
+def test_strip_title_labels_once(tmp_path):
+    """저장된 제목 앞의 '질문 ' 표시를 떼고, 원래 제목은 건드리지 않음."""
+    from jisikin.naver import RawQuestion
+    from jisikin.storage import Store
+
+    store = Store(tmp_path / "t.db")
+    for doc_id, title in [("1", "질문 치질 연고"), ("2", "질문 질문 팔 닭살"), ("3", "건선 크림"), ("4", "질문있어요")]:
+        store.upsert_raw(RawQuestion(doc_id=doc_id, url=f"https://kin.naver.com/qna/detail.naver?docId={doc_id}", title=title), "t")
+    assert store.strip_title_labels() == 2
+    assert [store.get(d)["title"] for d in "1234"] == ["치질 연고", "팔 닭살", "건선 크림", "질문있어요"]
+    assert store.strip_title_labels() == 0

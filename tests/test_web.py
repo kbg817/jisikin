@@ -199,3 +199,52 @@ def test_secondary_product_questions_show_in_that_tab(tmp_path, monkeypatch):
     client.post("/api/questions/9/draft", json={}, headers=H)
     client.post("/api/questions/9/draft", json={"product": "daksaren"}, headers=H)  # 관련 없는 제품이면 무시
     assert used == ["myeongun", "myeongyeon", "myeongyeon"]
+
+
+def test_refresh_detail_fills_unknown_answer_count(client, app_state, monkeypatch):
+    """글을 열었는데 답변 수를 모르면 질문 화면을 바로 한 번 읽어 채운다 (같은 글은 10분에 한 번)."""
+    from jisikin.naver import NaverClient, QuestionDetail
+
+    calls = []
+
+    def fake_fetch(self, url):
+        calls.append(url)
+        return QuestionDetail(title="두피 건선 크림 추천", body="두피에 건선이 있어요", answer_count=0)
+
+    monkeypatch.setattr(NaverClient, "fetch_detail", fake_fetch)
+    assert app_state.store.get("102")["answer_count"] is None
+    assert client.post("/api/questions/102/refresh", json={}).status_code == 403
+    r = client.post("/api/questions/102/refresh", json={}, headers=H).get_json()
+    assert r["ok"] and r["item"]["answer_count"] == 0 and r["item"]["body"] == "두피에 건선이 있어요"
+    assert app_state.store.get("102")["answer_count"] == 0 and len(calls) == 1
+    client.post("/api/questions/102/refresh", json={}, headers=H)  # 이미 알면 다시 안 읽음
+    assert len(calls) == 1
+    assert client.post("/api/questions/999/refresh", json={}, headers=H).status_code == 404
+
+
+def test_refresh_detail_once_per_ten_minutes_and_errors(client, app_state, monkeypatch):
+    from jisikin.naver import NaverClient, NaverError
+
+    calls = []
+
+    def failing(self, url):
+        calls.append(url)
+        raise NaverError("네이버 응답 없음")
+
+    monkeypatch.setattr(NaverClient, "fetch_detail", failing)
+    r = client.post("/api/questions/101/refresh", json={}, headers=H).get_json()
+    assert r["ok"] is False and "질문 화면" in r["error"]
+    r = client.post("/api/questions/101/refresh", json={}, headers=H).get_json()
+    assert r["ok"] and r["item"]["answer_count"] is None and len(calls) == 1  # 10분 안엔 다시 안 읽음
+
+
+def test_stored_titles_lose_question_label_on_start(tmp_path):
+    cfg_path = tmp_path / "config.yaml"
+    shutil.copyfile(EXAMPLE_CONFIG_PATH, cfg_path)
+    first = AppState(cfg_path, tmp_path / "db.sqlite")
+    first.store.upsert_raw(RawQuestion(doc_id="7", url="https://kin.naver.com/qna/detail.naver?docId=7", title="질문 건선 크림"), "t")
+    with first.store._conn() as c:  # 아직 정리 안 한 서버처럼
+        c.execute("DELETE FROM kv WHERE key='migration:2026-12-title-label'")
+    again = AppState(cfg_path, tmp_path / "db.sqlite")
+    assert again.store.get("7")["title"] == "건선 크림"
+    assert any("질문 제목 정리" in line for line in again.logs)

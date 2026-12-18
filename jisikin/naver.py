@@ -298,9 +298,7 @@ def parse_detail(html: str, now: datetime | None = None) -> QuestionDetail:
     heading = _first(soup, [".c-heading", ".question-content", ".endTitleSection", "#content .question"])
 
     title_el = _first(soup, [".c-heading__title .title", ".c-heading__title", ".endTitleSection .title", ".endTitleSection"])
-    d.title = _text(title_el)
-    if not d.title:
-        d.title = _clean_og_title(_meta(soup, "og:title"))
+    d.title = _detail_title(title_el, _clean_og_title(_meta(soup, "og:title")))
 
     body_el = _first(soup, [".c-heading__content", ".questionDetail", ".question-content__detail"])
     d.body = _text(body_el)
@@ -319,6 +317,29 @@ def parse_detail(html: str, now: datetime | None = None) -> QuestionDetail:
         d.reward = int(m.group(1))
     d.views = _parse_views(soup, area_text)
     return d
+
+
+# 제목 앞에 붙는 '질문' 표시 (아이콘·배지·화면 낭독용 글자). 예) <span class="iconQuestion">질문</span>
+_Q_LABEL_TEXT = {"질문", "Q", "Q.", "질문하기"}
+_Q_LABEL_CLASS_RE = re.compile(r"icon|badge|blind|label|tag", re.I)
+_Q_PREFIX_RE = re.compile(r"^\s*(?:질문|Q\.?)\s*$")
+
+
+def _detail_title(el: Tag | None, og_title: str) -> str:
+    """상세 페이지 제목. 제목 칸 안의 '질문' 표시는 빼고, og:title 과 비교해 앞에 붙은 표시를 한 번 더 걸러낸다."""
+    if el is None:
+        return og_title
+    for child in list(el.find_all(True)):
+        if child.parent is None:
+            continue  # 이미 지운 요소 안쪽
+        text = child.get_text(strip=True)
+        classes = " ".join(child.get("class") or [])
+        if text in _Q_LABEL_TEXT or (_Q_LABEL_CLASS_RE.search(classes) and len(text) <= 4 and not child.find(True)):
+            child.decompose()
+    title = _text(el)
+    if og_title and title != og_title and title.endswith(og_title) and _Q_PREFIX_RE.match(title[: -len(og_title)]):
+        title = og_title
+    return title or og_title
 
 
 _VIEWS_RE = re.compile(r"조회\s*수?\s*[:：]?\s*(\d[\d,]*)")
