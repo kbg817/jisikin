@@ -358,3 +358,14 @@ def test_api_exposure_check_and_draft_product(web, monkeypatch):
     # 노출 글은 분류 점수가 없어도 검색어의 제품으로 초안을 만든다 (여기선 키가 없어 키 안내가 나와야 함)
     r = client.post("/api/questions/12/draft", json={}, headers=H)
     assert r.status_code == 400 and "ANTHROPIC_API_KEY" in r.get_json()["error"]
+
+
+def test_integrated_pc_url_label_is_not_a_title():
+    """통합검색(PC)은 글 위에 'kin.naver.com›qna' 주소 표시 링크가 먼저 나온다 — 제목으로 쓰지 않는다."""
+    html = """<html><body>
+      <div class="total_wrap"><a class="link_source" href="https://kin.naver.com/qna/detail.naver?d1id=7&dirId=31501&docId=496387065">kin.naver.com›qna</a>
+        <a class="title_link" href="https://kin.naver.com/qna/detail.naver?d1id=7&dirId=31501&docId=496387065">사주 잘보는곳 추천해주세요</a></div>
+      <div class="total_wrap"><a href="https://kin.naver.com/qna/detail.naver?dirId=1&docId=496000001">kin.naver.com › qna</a></div>
+    </body></html>"""
+    items = extract_questions(html, INTEGRATED_PC_URL)
+    assert [(q.doc_id, q.title) for q in items] == [("496387065", "사주 잘보는곳 추천해주세요"), ("496000001", "(제목 확인 중)")]

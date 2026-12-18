@@ -212,11 +212,15 @@ def _hanja_dictionary_check(calc_session=None) -> str:
     return f"[{'OK' if found else '??'}] 한자 검색어 만들기: '현' → 검색어 {len(found)}개 ({sample} …)"
 
 
+_STATE_KO = {"visible": "보임", "missing": "안 보임", "gone": "질문 삭제됨", "error": "확인 못 함"}
+
+
 def _kin_rank_check(client, store) -> list[str]:
     """[작업 결과] 답변 순위: 답변완료한 지식iN 글 하나를 열어 답변 칸·좋아요를 읽을 수 있는지 (실패해도 전체 점검은 OK)."""
     from bs4 import BeautifulSoup
 
-    from .tracker import _answer_items, _likes, fetch_like_counts, kin_answer_position, like_keys
+    from .naver import _parse_answer_count
+    from .tracker import _answer_items, _likes, _pieces, check_kin_page, fetch_like_counts, kin_answer_position, like_keys, normalize
 
     item = next((i for i in (store.answered_items() if store else []) if i["platform"] == "kin" and (i.get("draft") or "").strip()), None)
     if item is None:
@@ -243,6 +247,17 @@ def _kin_rank_check(client, store) -> list[str]:
         f"내 답변 {str(pos.get('rank')) + '번째' if pos.get('rank') else '못 찾음'}"
     ]
     out.append(f"     좋아요 모듈 열쇠: {[k[:2] for k in keys[:3]]}" + (f" / 좋아요 불러오기: {api_note[:300]}" if api_note else ""))
+    if not pos.get("rank"):
+        # 내 답변을 못 찾은 이유: 답변이 더 있는데 화면에 일부만 왔는지 / 내 글 문장이 페이지에 얼마나 있는지
+        for tag in soup(["script", "style", "noscript"]):
+            tag.decompose()
+        page = normalize(soup.get_text(" ", strip=True))
+        pieces = _pieces(item["draft"])
+        hits = sum(1 for p in pieces if p in page)
+        out.append(
+            f"     내 답변 찾기: 페이지 답변 수 {_parse_answer_count(soup)}개 / 읽은 답변 칸 {len(items)}개, "
+            f"내 글 문장 {len(pieces)}개 중 {hits}개가 페이지에 있음 (절반 이상이면 찾음), 확인 결과 '{_STATE_KO.get(check_kin_page(html, item['draft'])[0], '?')}'"
+        )
     if items and not good:
         # 첫 답변 칸에서 좋아요·추천처럼 보이는 부분의 원래 모양 (Claude 가 구조를 맞추도록)
         first = items[0]
@@ -274,6 +289,18 @@ def _kin_rank_check(client, store) -> list[str]:
 _BLOCK_WORDS = ("자동입력 방지", "비정상적인 접근", "보안 절차", "접근이 제한", "일시적으로 제한")
 
 
+def _visible_text(html: str) -> str:
+    """화면에 실제로 보이는 글자만 (숨겨 둔 안내 창의 '보안 절차' 같은 문구는 차단으로 보지 않게)."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "template"]):
+        tag.decompose()
+    for tag in soup.find_all(style=re.compile(r"display\s*:\s*none", re.I)):
+        tag.decompose()
+    return soup.get_text(" ", strip=True)
+
+
 def _page_debug(client, label: str, patterns: dict[str, str]) -> list[str]:
     """실제로 받은 화면의 크기·제목·차단 여부와 주요 글자 주변을 짧게 보여준다 (Claude 가 구조를 파악하도록)."""
     html = getattr(client, "last_html", "") or ""
@@ -281,7 +308,7 @@ def _page_debug(client, label: str, patterns: dict[str, str]) -> list[str]:
         return []
     m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
     title = re.sub(r"\s+", " ", m.group(1)).strip()[:40] if m else "-"
-    blocked = [w for w in _BLOCK_WORDS if w.lower() in html.lower()]
+    blocked = [w for w in _BLOCK_WORDS if w.lower() in _visible_text(html).lower()]
     blocked_text = "/".join(blocked) if blocked else "없음"
     out = [
         f"     진단({label}): HTTP {getattr(client, 'last_status', '?')}, {len(html) // 1024}KB, "
