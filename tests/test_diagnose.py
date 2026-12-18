@@ -102,3 +102,47 @@ def test_debug_lines_when_nothing_found(example_cfg):
     assert "진단(통합검색 PC): HTTP 200" in text and "제목=인천 건선 : 네이버 검색" in text and "차단/캡차 문구=없음" in text
     assert "'지식iN 링크' 1회" in text
     assert "통합검색에서 지식iN 글을 하나도 못 찾았습니다" in text
+
+
+def test_block_words_only_count_visible_text():
+    from jisikin.diagnose import _visible_text
+
+    html = ("<html><body><h1>질문 제목</h1>"
+            "<div class='popup' style='display: none;'>자동입력 방지 · 비정상적인 접근 · 보안 절차</div>"
+            "<script>var x='보안 절차';</script></body></html>")
+    text = _visible_text(html)
+    assert "질문 제목" in text and "보안 절차" not in text and "자동입력 방지" not in text
+
+
+def test_kin_rank_check_reads_up_votes_and_explains_missing(tmp_path):
+    from jisikin.diagnose import _kin_rank_check
+    from jisikin.naver import RawQuestion
+    from jisikin.storage import Store
+
+    mine = "손톱을 짧게 다듬고 보습을 꾸준히 하면서 바르는 순서를 바꿔 보세요. 건선은 피부보다 약이 잘 스며들지 않아요."
+    store = Store(tmp_path / "db.sqlite")
+    store.upsert_raw(RawQuestion(doc_id="9", url="https://kin.naver.com/qna/detail.naver?docId=9", title="손발톱 건선"), "검색:건선")
+    store.set_draft("9", mine)
+    store.set_status("9", "answered", by="kim")
+
+    def page(answers):
+        items = "".join(
+            f'<div class="answer-content__item"><div>{t}</div><button class="endButton endButton--up _vote">UP {n}</button></div>'
+            for t, n in answers)
+        return f"<html><head><title>손발톱 건선 : 지식iN</title></head><body><div class='answerCount'>{len(answers)}</div>{items}</body></html>"
+
+    class FakeClient:
+        def __init__(self, html):
+            self.last_html, self.last_status = html, 200
+
+        def _get_html(self, url, **kw):
+            return self.last_html
+
+    other = "다른 업체 답변입니다. 저희 피부과로 오세요. 연고는 꾸준히 바르셔야 합니다."
+    ok = _kin_rank_check(FakeClient(page([(other, 5), (mine, 2)])), store)
+    assert ok[0].startswith("[OK]") and "좋아요 읽음 2개 [5, 2]" in ok[0] and "내 답변 2번째" in ok[0]
+
+    lines = _kin_rank_check(FakeClient(page([(other, 5)])), store)
+    assert lines[0].startswith("[??]") and "내 답변 못 찾음" in lines[0]
+    explain = next(line for line in lines if "내 답변 찾기" in line)
+    assert "페이지 답변 수 1개 / 읽은 답변 칸 1개" in explain and "중 0개가 페이지에 있음" in explain and "확인 결과 '안 보임'" in explain

@@ -138,8 +138,28 @@ def _answer_items(soup: BeautifulSoup) -> list:
     return []
 
 
+# 2026-12 지식iN 화면: 좋아요 대신 답변마다 UP / DOWN 투표 버튼 (<button class="endButton endButton--up _vote">UP 2</button>)
+_UP_CLASS_RE = re.compile(r"(?:^|[\s_-])(?:endButton--up|vote_?up|up_?vote)(?:$|[\s_-])", re.I)
+
+
+def _up_votes(el) -> int | None:
+    """답변 칸의 UP 버튼 숫자. 버튼은 있는데 숫자가 없으면 0 (아무도 안 누름). 버튼이 없으면 None."""
+    for tag in el.find_all(["button", "a", "span"]):
+        cls = " ".join(tag.get("class") or [])
+        if not _UP_CLASS_RE.search(cls):
+            continue
+        if tag.find_parent(class_=re.compile(r"c-opinion|_commentListArea")):
+            continue  # 답변 아래 댓글의 버튼은 빼기
+        m = re.search(r"(\d[\d,]*)", tag.get_text(" ", strip=True))
+        return int(m.group(1).replace(",", "")) if m else 0
+    return None
+
+
 def _likes(el) -> int | None:
-    """답변 칸 하나의 좋아요(추천·공감) 수. 못 읽으면 None."""
+    """답변 칸 하나의 좋아요(UP·추천·공감) 수. 못 읽으면 None."""
+    up = _up_votes(el)
+    if up is not None:
+        return up
     for tag in el.find_all(class_=_LIKE_CLASS_RE):
         t = tag.get_text(" ", strip=True)
         if len(t) <= 20:

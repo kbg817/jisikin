@@ -210,6 +210,8 @@ _ANSWER_COUNT_IN_TEXT = re.compile(r"답변\s*수?\s*[:：]?\s*(\d+)")
 
 _BLIND_TEXT_RE = re.compile(r"\s*새\s*창\s*(?:으로\s*)?(?:열림|열기)\s*")
 _SOURCE_LABEL_RE = re.compile(r"^(?:네이버\s*)?지식\s*iN(?:\s*(?:질문|답변|Q&A))?$", re.I)
+# 통합검색(PC)의 주소 표시 링크: 'kin.naver.com›qna' 같은 글자는 제목이 아님
+_URL_LABEL_RE = re.compile(r"^(?:https?://)?(?:[\w-]+\.)+(?:com|net|kr)(?:\s*[›>/].*)?$", re.I)
 UNKNOWN_TITLE = "(제목 확인 중)"
 
 
@@ -232,8 +234,8 @@ def extract_questions(html: str, base_url: str = "https://kin.naver.com/") -> li
             order.append(doc_id)
             urls[doc_id] = url
         text = re.sub(r"\s+", " ", _BLIND_TEXT_RE.sub(" ", _text(a))).strip()
-        if len(text) < 2 or text in _GENERIC_LINK_TEXT or _SOURCE_LABEL_RE.match(text):
-            continue  # '답변하기', '네이버 지식iN' 같은 버튼·출처 표시
+        if len(text) < 2 or text in _GENERIC_LINK_TEXT or _SOURCE_LABEL_RE.match(text) or _URL_LABEL_RE.match(text):
+            continue  # '답변하기', '네이버 지식iN', 'kin.naver.com›qna' 같은 버튼·출처·주소 표시
         cands.setdefault(doc_id, []).append((_title_score(a), idx, a, text))
 
     out: list[RawQuestion] = []

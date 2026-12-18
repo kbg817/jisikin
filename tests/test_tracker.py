@@ -243,3 +243,22 @@ def test_problem_count_uses_latest_check_of_done_items(store_with_work):
     assert store.problem_count() == 3
     store.set_status("1", "new")                 # 할 일로 되돌린 글은 세지 않음
     assert store.problem_count() == 2
+
+
+def test_kin_likes_from_up_vote_buttons():
+    """2026-12 지식iN 화면: 좋아요 대신 UP / DOWN 버튼. UP 숫자를 좋아요 수로 읽는다 (숫자 없으면 0)."""
+    from jisikin.tracker import kin_answer_position
+
+    def item(text, up, down=""):
+        up_text = f'<span class="blind">UP</span><span class="_count">{up}</span>' if up != "" else '<span class="blind">UP</span>'
+        return (f'<div class="answer-content__item"><div class="_endContentsText">{text}</div>'
+                f'<div class="_voteContainer"><button class="endButton endButton--up _vote">{up_text}</button>'
+                f'<button class="endButton endButton--down _vote">DOWN {down}</button>'
+                '<button class="endButton endButton--comment _commentBtn">댓글 7</button></div>'
+                '<div class="c-opinion _commentListArea" style="display:none;"></div></div>')
+
+    other = "다른 업체 답변입니다. 저희 철학관으로 오세요. 이름은 수리가 중요합니다."
+    html = ("<html><body><div>" + item(other, "1,204", "3") + item(other + " 두번째", "") + item(MINE, "2") + "</div></body></html>")
+    assert kin_answer_position(html, MINE) == {"rank": 3, "total": 3, "likes": 2, "top_likes": 1204}
+    html0 = "<html><body>" + item(MINE, "") + "</body></html>"
+    assert kin_answer_position(html0, MINE) == {"rank": 1, "total": 1, "likes": 0}
