@@ -2,37 +2,59 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}답변·댓글 센터{% endblock %}</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2303c75a'/%3E%3Ctext x='16' y='23' font-size='20' font-family='Arial' font-weight='700' fill='white' text-anchor='middle'%3EQ%3C/text%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23087f3c'/%3E%3Ctext x='16' y='23' font-size='20' font-family='Arial' font-weight='700' fill='white' text-anchor='middle'%3EQ%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body>
-<header class="top">
-  <h1><a href="/">답변·댓글 센터</a></h1>
-  <div class="run-status" id="run-status">{% block status %}{% endblock %}</div>
-  <div class="goals" id="goals" hidden></div>
-  {% block actions %}{% endblock %}
-  {% if user.role == "admin" or (auth_on and user.username) %}
-  <details class="menu" id="menu">
-    <summary class="btn">{% if auth_on and user.username %}{{ user.name }}{% else %}관리{% endif %} <span aria-hidden="true">▾</span></summary>
-    <div class="menu-pop">
-      {% if user.role == "admin" %}
-      <a class="{% if request.endpoint == 'keywords_page' %}current{% endif %}" href="/keywords"><b>검색어 관리</b><small>지식iN 상위노출 글을 확인할 검색어</small></a>
-      <a class="{% if request.endpoint == 'examples_page' %}current{% endif %}" href="/examples"><b>답변 예시</b><small>AI 초안이 참고할 모범 답변</small></a>
-      <a class="{% if request.endpoint == 'settings' %}current{% endif %}" href="/settings"><b>설정</b><small>API 키 · 직원 계정 · 검색어</small></a>
-      {% endif %}
-      {% if auth_on and user.username %}
-      <form method="post" action="/logout">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button type="submit">로그아웃 <small>{{ user.username }}</small></button>
-      </form>
-      {% endif %}
-    </div>
-  </details>
+<body class="{% block body_class %}{% endblock %}">
+{% set ep = request.endpoint %}
+<aside class="side" id="side" aria-label="메뉴">
+  <a class="logo" href="/"><span class="logo-q" aria-hidden="true">Q</span><b>답변·댓글 센터</b></a>
+  <nav class="nav">
+    <div class="nav-group">할 일</div>
+    <a class="nav-item" href="/#feed" data-view="feed"><span>지식iN 새 질문</span><span class="cnt" id="cnt-kin"></span></a>
+    <a class="nav-item" href="/#exposure" data-view="exposure"><span>지식iN 상위노출</span><span class="cnt" id="cnt-exposure"></span></a>
+    <a class="nav-item" href="/#cafe" data-view="cafe"><span>카페</span><span class="cnt" id="cnt-cafe"></span></a>
+    <a class="nav-item" href="/#youtube" data-view="youtube"><span>유튜브</span><span class="cnt" id="cnt-youtube"></span></a>
+    <a class="nav-item" href="/#threads" data-view="threads"><span>쓰레드</span><span class="cnt" id="cnt-threads"></span></a>
+    <div class="nav-group">확인</div>
+    <a class="nav-item" href="/#results" data-view="results"><span>작업 결과</span><span class="cnt bad" id="cnt-results"></span></a>
+    {% if user.role == "admin" %}
+    <div class="nav-group">관리</div>
+    <a class="nav-item sub {% if ep == 'keywords_page' %}on{% endif %}" href="/keywords">검색어 관리</a>
+    <a class="nav-item sub {% if ep == 'examples_page' %}on{% endif %}" href="/examples">답변 예시</a>
+    <a class="nav-item sub {% if ep == 'settings' %}on{% endif %}" href="/settings">설정</a>
+    {% endif %}
+  </nav>
+  {% if auth_on and user.username %}
+  <form class="side-foot" method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <b title="{{ user.username }}">{{ user.name }}</b>
+    <button type="submit" class="linkbtn">로그아웃</button>
+  </form>
   {% endif %}
-</header>
-{% block body %}{% endblock %}
+</aside>
+<div class="backdrop" data-drawer></div>
+
+<div class="main">
+  {% block body %}{% endblock %}
+</div>
+
+<nav class="tabbar" aria-label="아래 메뉴">
+  <a href="/#feed" data-tab="todo">할 일</a>
+  <a href="/#exposure" data-tab="exposure">상위노출</a>
+  <a href="/#results" data-tab="results">결과 <span class="cnt bad" id="tab-cnt-results"></span></a>
+  <button type="button" data-drawer>더보기</button>
+</nav>
+<script>
+// 휴대폰: [더보기]를 누르면 왼쪽 메뉴가 열림
+document.addEventListener("click", (ev) => {
+  const b = document.body;
+  if (ev.target.closest("[data-drawer]")) { b.classList.toggle("drawer-open"); return; }
+  if (b.classList.contains("drawer-open") && ev.target.closest(".side a")) b.classList.remove("drawer-open");
+});
+</script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

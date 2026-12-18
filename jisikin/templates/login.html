@@ -8,12 +8,12 @@
 </head>
 <body class="login-page">
   <form method="post" class="panel login">
-    <h1>답변·댓글 센터</h1>
+    <div class="logo"><span class="logo-q" aria-hidden="true">Q</span><b>답변·댓글 센터</b></div>
     {% if error %}<div class="error">{{ error }}</div>{% endif %}
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>아이디<input name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
     <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="btn primary" type="submit">로그인</button>
+    <button class="btn primary big" type="submit">로그인</button>
     <p class="muted">계정이 없으면 관리자에게 요청하세요.</p>
   </form>
 </body>

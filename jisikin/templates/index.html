@@ -1,105 +1,107 @@
 {% extends "base.html" %}
-{% block status %}<span class="today" id="today">불러오는 중…</span>{% endblock %}
+{% block body_class %}home{% endblock %}
 {% block body %}
-<div class="wrap">
-  <nav class="views" id="views">
-    <button class="view active" data-group="kin"><span class="pf kin">N</span>지식iN <span class="cnt" id="cnt-kin"></span></button>
-    <button class="view" data-group="youtube"><span class="pf yt">▶</span>유튜브 <span class="cnt" id="cnt-youtube"></span></button>
-    <button class="view" data-group="threads"><span class="pf th">@</span>쓰레드 <span class="cnt" id="cnt-threads"></span></button>
-    <button class="view" data-group="cafe"><span class="pf cf">C</span>카페 <span class="cnt" id="cnt-cafe"></span></button>
-    <button class="view results-tab" data-group="results"><span class="pf rs">✓</span>작업 결과 <span class="cnt warn" id="cnt-results"></span></button>
-  </nav>
-  <nav class="subviews" id="subviews">
-    <button class="subview active" data-view="feed">새 질문 <span class="muted">방금 올라온 질문</span></button>
-    <button class="subview" data-view="exposure">상위노출 글 <span class="muted">검색 상위에 뜨는 글</span></button>
-  </nav>
-  <nav class="tabs" id="tabs"></nav>
-  <div class="chips" id="chips"></div>
+<!-- 오늘 한 일 · 목표 · 새로고침 -->
+<section class="today-bar" id="today-bar">
+  <div class="today" id="today">불러오는 중…</div>
+  <div class="goals" id="goals"></div>
+  <div class="run" id="run-status">
+    <span class="run-text" id="view-status"></span>
+    <button class="btn" id="refresh-btn" type="button">새로고침</button>
+  </div>
+</section>
 
-  <!-- 새 질문 -->
-  <div class="tools" id="feed-toolbar">
-    <div class="toolbar">
+<header class="page-head">
+  <div class="ph-text">
+    <h1 id="page-title">지식iN 새 질문</h1>
+    <p id="page-desc"></p>
+  </div>
+  <div class="ph-tools">
+    <!-- 지식iN 새 질문 -->
+    <div class="tools" id="feed-toolbar">
       <div class="seg" id="f-status" data-key="status" role="tablist" aria-label="상태">
         <button type="button" data-v="todo">할 일 <span class="n" data-count></span></button>
-        <button type="button" data-v="answered">답변완료</button>
+        <button type="button" data-v="answered">완료</button>
         <button type="button" data-v="skipped">건너뜀</button>
-        <button type="button" data-v="all">전체</button>
       </div>
-      <select id="f-sort" title="정렬">
-        <option value="priority">답하기 좋은 순</option>
-        <option value="latest">최신순</option>
-      </select>
-      <input type="search" id="f-q" placeholder="제목·본문에서 찾기">
-      <div class="toggles">
-        <label title="답변 수를 모르는 질문도 포함"><input type="checkbox" id="f-unanswered"> 답변 0개만</label>
-        <label title="제품 키워드가 약하게 걸린 질문도 보기 (검색어 다듬을 때)"><input type="checkbox" id="f-low"> 관련도 낮은 것도</label>
-      </div>
+      <label class="search"><span class="sr">질문 찾기</span><input type="search" id="f-q" placeholder="제목·본문에서 찾기"></label>
+      <details class="more">
+        <summary class="btn">보기 설정</summary>
+        <div class="more-pop">
+          <label class="sel">정렬
+            <select id="f-sort"><option value="priority">답하기 좋은 순</option><option value="latest">최신순</option></select>
+          </label>
+          <label class="check"><input type="checkbox" id="f-unanswered"> 답변 없는 질문만</label>
+          <label class="check" title="제품 키워드가 약하게 걸린 질문도 보기 (검색어 다듬을 때)"><input type="checkbox" id="f-low"> 관련도 낮은 질문도</label>
+        </div>
+      </details>
     </div>
-    <div class="runline"><span class="exp-status" id="feed-status"></span><button class="btn quiet small refresh" id="collect-btn" type="button">지금 수집</button></div>
-  </div>
 
-  <!-- 상위노출 글 -->
-  <div class="tools" id="exp-toolbar" hidden>
-    <div class="toolbar">
-      <select id="x-mode" title="보는 방식">
-        <option value="keyword">검색어별로 보기</option>
-        <option value="views">조회수 높은 순 (전체)</option>
-      </select>
-      <div class="toggles">
-        <label title="답변완료·건너뛴 글 숨기기"><input type="checkbox" id="x-unanswered"> 아직 처리 안 한 글만</label>
-      </div>
+    <!-- 지식iN 상위노출 글 -->
+    <div class="tools" id="exp-toolbar" hidden>
+      <label class="check"><input type="checkbox" id="x-unanswered"> 아직 안 한 글만</label>
+      <label class="sel">보기
+        <select id="x-mode"><option value="keyword">검색어별로</option><option value="views">조회수 높은 순</option></select>
+      </label>
     </div>
-    <div class="runline"><span class="exp-status" id="exp-status"></span><button class="btn quiet small refresh" id="exp-check-btn" type="button">지금 확인</button></div>
-  </div>
 
-  <!-- 유튜브 · 쓰레드 -->
-  <div class="tools" id="social-toolbar" hidden>
-    <div class="toolbar">
+    <!-- 카페 · 유튜브 · 쓰레드 -->
+    <div class="tools" id="social-toolbar" hidden>
       <div class="seg" id="s-status" data-key="sStatus" role="tablist" aria-label="상태">
         <button type="button" data-v="todo">할 일 <span class="n" data-count></span></button>
-        <button type="button" data-v="answered">댓글완료</button>
+        <button type="button" data-v="answered">완료</button>
         <button type="button" data-v="skipped">건너뜀</button>
-        <button type="button" data-v="all">전체</button>
       </div>
-      <select id="s-sort" title="정렬"></select>
-      <select id="s-kind" title="영상 종류">
-        <option value="">일반 영상 + 숏츠</option>
-        <option value="exclude">일반 영상만</option>
-        <option value="only">숏츠만</option>
-      </select>
-      <input type="search" id="s-q" placeholder="제목·내용·채널에서 찾기">
-      <div class="toggles">
-        <label title="제품 키워드가 약하게 걸린 글도 보기 (검색어 다듬을 때)"><input type="checkbox" id="s-low"> 관련도 낮은 것도</label>
-      </div>
+      <label class="search"><span class="sr">글 찾기</span><input type="search" id="s-q" placeholder="제목·내용에서 찾기"></label>
+      <details class="more">
+        <summary class="btn">보기 설정</summary>
+        <div class="more-pop">
+          <label class="sel">정렬 <select id="s-sort"></select></label>
+          <label class="sel" id="s-kind-wrap">영상
+            <select id="s-kind">
+              <option value="">일반 영상 + 숏츠</option>
+              <option value="exclude">일반 영상만</option>
+              <option value="only">숏츠만</option>
+            </select>
+          </label>
+          <label class="check" title="제품 키워드가 약하게 걸린 글도 보기 (검색어 다듬을 때)"><input type="checkbox" id="s-low"> 관련도 낮은 글도</label>
+        </div>
+      </details>
     </div>
-    <div class="runline"><span class="exp-status" id="social-status"></span><button class="btn quiet small refresh" id="social-collect-btn" type="button">지금 찾기</button></div>
   </div>
+</header>
 
-  <!-- 작업 결과 -->
-  <div class="tools" id="results-toolbar" hidden>
-    <div class="toolbar">
-      <div class="seg" id="r-state" data-key="rState" role="tablist" aria-label="확인 결과">
-        <button type="button" data-v="">전체</button>
-        <button type="button" data-v="visible">✅ 노출 중</button>
-        <button type="button" data-v="problem">⚠️ 안 보임</button>
-        <button type="button" data-v="unknown">확인 전</button>
-        <button type="button" data-v="low" title="지식iN 답변 중 4번째 이하로 밀려 있는 글">4번째 이하</button>
-        <button type="button" data-v="dropped" title="지난 확인보다 순서가 뒤로 밀린 지식iN 답변">▼ 밀림</button>
-      </div>
-      <select id="r-platform" title="어디에 단 답변·댓글">
-        <option value="">모든 채널 (지식iN · 카페 · 유튜브 · 쓰레드)</option>
+<nav class="pills" id="tabs" aria-label="제품"></nav>
+<div class="chips" id="chips"></div>
+
+<!-- 작업 결과: 숫자 칸 + 거르기 -->
+<div class="results-tools" id="results-toolbar" hidden>
+  <div class="kpis" id="r-state">
+    <button type="button" class="kpi k-bad" data-v="problem"><span class="k-label">안 보임</span><b class="k-num" data-n="problem">-</b><span class="k-sub" data-sub="problem"></span></button>
+    <button type="button" class="kpi" data-v="dropped"><span class="k-label">순서 밀림</span><b class="k-num" data-n="dropped">-</b><span class="k-sub">지난 확인보다 뒤로 감</span></button>
+    <button type="button" class="kpi k-ok" data-v="visible"><span class="k-label">노출 중</span><b class="k-num" data-n="visible">-</b><span class="k-sub">잘 보이고 있어요</span></button>
+    <button type="button" class="kpi" data-v="unknown"><span class="k-label">확인 전</span><b class="k-num" data-n="unknown">-</b><span class="k-sub" data-sub="unknown"></span></button>
+  </div>
+  <div class="filters">
+    <label class="sel">채널
+      <select id="r-platform">
+        <option value="">모든 채널</option>
         <option value="kin">지식iN</option>
+        <option value="cafe">카페</option>
         <option value="youtube">유튜브</option>
         <option value="threads">쓰레드</option>
-        <option value="cafe">카페</option>
       </select>
-      <select id="r-by" title="작업한 사람" hidden></select>
-    </div>
-    <div class="runline"><span class="exp-status" id="results-status"></span><button class="btn quiet small refresh" id="results-check-btn" type="button">지금 확인</button></div>
+    </label>
+    <label class="sel" id="r-by-wrap" hidden>한 사람 <select id="r-by"></select></label>
+    <span class="muted" id="results-count"></span>
   </div>
+  <p class="rank-line" id="rank-line"></p>
+</div>
 
-  <div id="notice"></div>
-  <main id="list"></main>
+<div id="notice"></div>
+<div class="split" id="split">
+  <main class="list" id="list"><div class="loading">불러오는 중…</div></main>
+  <section class="work" id="work" aria-label="작업 칸"></section>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"><span class="msg"></span><button type="button" class="undo" hidden>되돌리기</button></div>

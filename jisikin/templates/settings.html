@@ -1,279 +1,308 @@
 {% extends "base.html" %}
 {% block title %}설정 - 답변·댓글 센터{% endblock %}
-{% block status %}설정{% endblock %}
 {% block body %}
-<div class="wrap">
-  {% if auth_on %}
-  <div class="panel" id="users">
-    <h2>직원 계정 · 답변 실적</h2>
-    {% if users_saved %}<div class="ok">저장했습니다.</div>{% endif %}
-    {% if user_error %}<div class="error">{{ user_error }}</div>{% endif %}
-    <table class="runs users">
-      <tr><th>이름</th><th>아이디</th><th>오늘</th><th>이번 주</th><th>전체</th><th>상태</th><th></th></tr>
-      <tr><td>관리자</td><td>{{ admin_name }}</td><td>{{ admin_stats.today }}</td><td>{{ admin_stats.week }}</td><td>{{ admin_stats.total }}</td><td>-</td><td class="muted">비밀번호는 서버 환경변수</td></tr>
-      {% for u in users %}
-      <tr class="{{ '' if u.active else 'inactive' }}">
-        <td>{{ u.name }}</td><td>{{ u.username }}</td><td>{{ u.today }}</td><td>{{ u.week }}</td><td>{{ u.total }}</td>
-        <td>{{ "사용 중" if u.active else "정지" }}</td>
-        <td class="user-actions">
-          <form method="post" action="/settings/users">
-            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ u.username }}">
-            <input name="password" type="password" placeholder="새 비밀번호" autocomplete="new-password">
-            <button class="btn small" name="action" value="password">비밀번호 변경</button>
-            <button class="btn small" name="action" value="toggle">{{ "정지" if u.active else "다시 사용" }}</button>
-            <button class="btn small" name="action" value="delete" onclick="return confirm('{{ u.name }} 계정을 삭제할까요? (답변 기록은 남습니다)')">삭제</button>
-          </form>
-        </td>
-      </tr>
-      {% endfor %}
-    </table>
-    <form method="post" action="/settings/users" class="add-user">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input name="name" placeholder="이름 (예: 김직원)" required>
-      <input name="username" placeholder="아이디 (영문 소문자)" autocapitalize="none" required>
-      <input name="password" type="password" placeholder="비밀번호 (6자 이상)" autocomplete="new-password" required>
-      <button class="btn primary" name="action" value="add">직원 추가</button>
-    </form>
-  </div>
-  {% endif %}
+<header class="page-head">
+  <div class="ph-text"><h1>설정</h1><p>관리자만 보는 화면이에요.</p></div>
+</header>
 
-  <div class="panel" id="products">
-    <h2>제품 수집</h2>
-    {% if products_saved %}<div class="ok">저장했습니다. 새로 분류했습니다.</div>{% endif %}
-    <p class="muted" style="margin:0 0 8px;font-size:14px">
-      멈춘 제품은 지식iN·상위노출·카페·유튜브 글을 찾지 않고, 위쪽 제품 탭에서도 빠집니다.
-      이미 완료한 답변·댓글 기록은 [작업 결과]에 그대로 남고, 키워드·지침 설정도 지우지 않습니다. 다시 켜면 바로 이어서 찾습니다.
-    </p>
-    <table class="runs">
-      {% for p in products %}
-      <tr class="{{ 'inactive' if p.paused else '' }}">
-        <td><span class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ p.color }}"></span> {{ p.name }}</td>
-        <td>{{ "멈춤" if p.paused else "수집 중" }}</td>
-        <td>
-          <form method="post" action="/settings/products">
-            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="product" value="{{ p.id }}">
-            {% if p.paused %}
-            <button class="btn small" name="action" value="resume">다시 수집</button>
-            {% else %}
-            <button class="btn small" name="action" value="pause" onclick="return confirm('{{ p.name }} 수집을 멈출까요?')">수집 멈춤</button>
-            {% endif %}
-          </form>
-        </td>
-      </tr>
-      {% endfor %}
-    </table>
-  </div>
-
-  <div class="grid">
-    <form method="post" class="panel">
-      <h2>키워드 · 카테고리 설정 (config.yaml)</h2>
-      {% if error %}<div class="error"><b>저장하지 못했습니다.</b> {{ error }}</div>{% endif %}
-      {% if saved %}<div class="ok">저장했습니다. 저장된 질문도 새 설정으로 다시 분류했습니다.</div>{% endif %}
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <textarea class="config" name="config" spellcheck="false">{{ config_text }}</textarea>
-      <p class="muted" style="font-size:13px">
-        들여쓰기(스페이스)가 중요합니다. 파일 안의 설명(# 주석)을 참고하세요.
-        저장하면 형식을 검사한 뒤 반영하고, 문제가 있으면 저장하지 않습니다.
+<div class="set-grid">
+  <div>
+    {% if auth_on %}
+    <section class="panel" id="users">
+      <div class="panel-head">
+        <h2>직원 · 답변 실적</h2>
+        <button class="btn small" type="button" id="add-user-btn">직원 추가</button>
+      </div>
+      {% if users_saved %}<div class="ok">저장했어요.</div>{% endif %}
+      {% if user_error %}<div class="error">{{ user_error }}</div>{% endif %}
+      <div class="table-wrap">
+        <table class="runs users">
+          <tr><th>이름</th><th class="num">오늘</th><th class="num">이번 주</th><th class="num">전체</th></tr>
+          <tr>
+            <td><b>관리자</b> <span class="muted">{{ admin_name }} · 비밀번호는 서버 환경변수</span></td>
+            <td class="num">{{ admin_stats.today }}</td><td class="num">{{ admin_stats.week }}</td><td class="num">{{ admin_stats.total }}</td>
+          </tr>
+          {% for u in users %}
+          <tr class="{{ '' if u.active else 'inactive' }}">
+            <td>
+              <details class="user-edit">
+                <summary>{{ u.name }}</summary> <span class="muted">{{ u.username }}{% if not u.active %} · 정지됨{% endif %}</span>
+                <form method="post" action="/settings/users">
+                  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ u.username }}">
+                  <input name="password" type="password" placeholder="새 비밀번호" autocomplete="new-password" aria-label="{{ u.name }} 새 비밀번호">
+                  <button class="btn small" name="action" value="password">비밀번호 변경</button>
+                  <button class="btn small" name="action" value="toggle">{{ "정지" if u.active else "다시 사용" }}</button>
+                  <button class="btn small" name="action" value="delete" onclick="return confirm('{{ u.name }} 계정을 삭제할까요? (답변 기록은 남아요)')">삭제</button>
+                </form>
+              </details>
+            </td>
+            <td class="num">{{ u.today }}</td><td class="num">{{ u.week }}</td><td class="num">{{ u.total }}</td>
+          </tr>
+          {% endfor %}
+        </table>
+      </div>
+      <p class="note">
+        이름을 누르면 비밀번호 바꾸기·정지·삭제가 나와요. 삭제해도 그 사람이 한 기록은 남아요.<br>
+        하루 목표(한 사람당): {% for name, n in goals.items() %}{{ name }} {{ n }}개{% if not loop.last %} · {% endif %}{% endfor %}
+        — 바꾸려면 아래 [고급 · 설정 파일]의 goal_kin · goal_cafe · goal_youtube
       </p>
-      <button class="btn primary" type="submit">저장</button>
-    </form>
-
-    <aside>
-      <form method="post" action="/settings/keys" class="panel keys">
-        <h2>API 키</h2>
-        {% if keys_saved %}<div class="ok">저장했습니다. 바로 적용되어 수집을 시작합니다.</div>{% endif %}
-        {% if key_error %}<div class="error">{{ key_error }}</div>{% endif %}
+      <form method="post" action="/settings/users" class="add-user" id="add-user">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <label>네이버 Client ID
-          <input name="NAVER_CLIENT_ID" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_CLIENT_ID) if masked.NAVER_CLIENT_ID else '붙여넣기' }}">
-        </label>
-        <label>네이버 Client Secret
-          <input name="NAVER_CLIENT_SECRET" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_CLIENT_SECRET) if masked.NAVER_CLIENT_SECRET else '붙여넣기' }}">
-        </label>
-        <label>Claude API 키 <span class="muted">(선택 · AI 초안 · 검색어 추천)</span>
-          <input name="ANTHROPIC_API_KEY" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.ANTHROPIC_API_KEY) if masked.ANTHROPIC_API_KEY else 'sk-ant-...' }}">
-        </label>
-        <details style="margin:4px 0 8px;font-size:13px" {% if has_ad_keys %}open{% endif %}>
-          <summary><b>네이버 검색광고 API</b> <span class="muted">(선택 · 월간 검색수)</span></summary>
-          <p class="muted" style="font-size:12px;margin:6px 0">
-            있으면 메인 키워드로 검색어를 만들 때 <b>실제 월간 검색수</b>로 순위를 매깁니다.
-            <a href="https://searchad.naver.com" target="_blank" rel="noopener">searchad.naver.com</a> 가입 →
-            도구 → API 사용 관리 → 발급 (광고비 없이 무료)
-          </p>
-          <label>CUSTOMER_ID
-            <input name="NAVER_AD_CUSTOMER_ID" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_AD_CUSTOMER_ID) if masked.NAVER_AD_CUSTOMER_ID else '숫자' }}">
-          </label>
-          <label>액세스라이선스
-            <input name="NAVER_AD_ACCESS_LICENSE" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_AD_ACCESS_LICENSE) if masked.NAVER_AD_ACCESS_LICENSE else '붙여넣기' }}">
-          </label>
-          <label>비밀키
-            <input name="NAVER_AD_SECRET_KEY" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_AD_SECRET_KEY) if masked.NAVER_AD_SECRET_KEY else '붙여넣기' }}">
-          </label>
-        </details>
-        <details style="margin:4px 0 8px;font-size:13px" {% if social_keys.youtube or social_keys.threads %}open{% endif %}>
-          <summary><b>유튜브 · 쓰레드</b> <span class="muted">(선택 · 영상·글 수집)</span></summary>
-          <label>유튜브 Data API 키
-            <input name="YOUTUBE_API_KEY" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.YOUTUBE_API_KEY) if masked.YOUTUBE_API_KEY else 'AIza...' }}">
-          </label>
-          <p class="muted" style="font-size:12px;margin:0 0 8px">
-            <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">Google Cloud 콘솔</a>
-            → 프로젝트 만들기 → <b>YouTube Data API v3</b> [사용] → 사용자 인증 정보 → <b>API 키 만들기</b>.
-            무료 하루 10,000 (검색 1번 ≈ 101).
-          </p>
-          <label>쓰레드 액세스 토큰
-            <input name="THREADS_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_ACCESS_TOKEN) if masked.THREADS_ACCESS_TOKEN else 'THAA...' }}">
-          </label>
-          <p class="muted" style="font-size:12px;margin:0">
-            <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">Meta 개발자 앱</a>
-            → 사용 사례 <b>Threads API</b> → 권한 <b>threads_basic, threads_keyword_search</b> → 장기 토큰 발급.
-            앱 검수 전에는 내 계정 글만 검색됩니다. 토큰은 7일마다 자동으로 연장합니다.
-          </p>
-        </details>
-        <details style="margin:4px 0 8px;font-size:13px" {% if not calc_ok %}open{% endif %}>
-          <summary><b>명연당 계산 연결</b> <span class="muted">(선택 · 사주·이름 초안 정확도)</span></summary>
-          <p class="muted" style="font-size:12px;margin:6px 0">
-            명연당(사주)·명운연구소(작명) 초안이 간지·획수를 짐작하지 않고 <b>명연당과 같은 계산</b>(만세력·이름 판정)으로 씁니다.
-            명연당 서버는 계산만 하고 아무것도 저장하지 않습니다.
-          </p>
-          <ol style="padding-left:18px;margin:6px 0;font-size:12px">
+        <input name="name" id="add-user-name" placeholder="이름 (예: 김직원)" required aria-label="이름">
+        <input name="username" placeholder="아이디 (영문 소문자)" autocapitalize="none" required aria-label="아이디">
+        <input name="password" type="password" placeholder="비밀번호 (6자 이상)" autocomplete="new-password" required aria-label="비밀번호">
+        <button class="btn primary" name="action" value="add">직원 추가</button>
+      </form>
+    </section>
+    {% endif %}
+
+    <section class="panel" id="connections">
+      <div class="panel-head">
+        <h2>연결 상태</h2>
+        <button class="btn small" id="d-run" type="button" title="네이버에서 실제로 질문을 읽어오는지 확인해요 (10초 정도)">연결 점검</button>
+      </div>
+      {% if keys_saved %}<div class="ok">키를 저장했어요. 바로 적용돼요.</div>{% endif %}
+      {% if key_error %}<div class="error">{{ key_error }}</div>{% endif %}
+      <pre class="diag" id="d-result" hidden></pre>
+      <button class="btn small" id="d-copy" type="button" hidden>점검 결과 복사</button>
+
+      <form method="post" action="/settings/keys" class="keys">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+
+        <div class="conn">
+          <span class="c-name"><b>네이버 검색</b><span>지식iN·카페 글 찾기 · {{ "API로 찾는 중" if mode == "api" else "키가 없어 웹 검색 모드" }}</span></span>
+          <span class="c-state {{ 'on' if has_naver_keys else 'off' }}">{{ "연결됨" if has_naver_keys else "안 넣음" }}</span>
+          <button class="btn small" type="button" data-key-toggle="key-naver">{{ "키 바꾸기" if has_naver_keys else "키 넣기" }}</button>
+        </div>
+        <div class="key-box" id="key-naver" hidden>
+          <label>Client ID<input name="NAVER_CLIENT_ID" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_CLIENT_ID) if masked.NAVER_CLIENT_ID else '붙여넣기' }}"></label>
+          <label>Client Secret<input name="NAVER_CLIENT_SECRET" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_CLIENT_SECRET) if masked.NAVER_CLIENT_SECRET else '붙여넣기' }}"></label>
+          <details>
+            <summary>키 받는 방법 (하루 25,000회 무료)</summary>
+            <ol>
+              <li><a href="https://www.ncloud.com" target="_blank" rel="noopener">ncloud.com</a> 회원가입·로그인 (결제수단 등록을 요구할 수 있어요)</li>
+              <li><b>콘솔</b> → All Services → Application Services → <b>NAVER API HUB</b> → 이용 신청</li>
+              <li>왼쪽 <b>Application</b> → <b>[Application 등록]</b> → API 목록에서 <b>검색</b> 선택 → [다음] → 이름 입력 → [완료]</li>
+              <li>만든 Application → API 관리 → <b>[인증 정보]</b>에서 Client ID / Client Secret 복사</li>
+              <li>위 칸에 붙여넣고 [키 저장] → 위 [연결 점검]</li>
+            </ol>
+            <p class="how">예전에 네이버 개발자센터에서 받은 키도 그대로 쓸 수 있어요.</p>
+          </details>
+          <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+        </div>
+
+        <div class="conn">
+          <span class="c-name"><b>Claude</b><span>AI 초안 · 검색어 추천</span></span>
+          <span class="c-state {{ 'on' if ai_ok else 'off' }}" title="{{ ai_reason }}">{{ "연결됨" if ai_ok else "안 넣음" }}</span>
+          <button class="btn small" type="button" data-key-toggle="key-claude">{{ "키 바꾸기" if masked.ANTHROPIC_API_KEY else "키 넣기" }}</button>
+        </div>
+        <div class="key-box" id="key-claude" hidden>
+          <p class="how">{{ ai_reason }}</p>
+          <label>Claude API 키<input name="ANTHROPIC_API_KEY" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.ANTHROPIC_API_KEY) if masked.ANTHROPIC_API_KEY else 'sk-ant-...' }}"></label>
+          <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+        </div>
+
+        <div class="conn">
+          <span class="c-name"><b>명연당 계산</b><span>사주·이름 초안을 명연당과 같은 계산으로{% if calc_products %} · {{ calc_products|join(", ") }}{% endif %}</span></span>
+          <span class="c-state {{ 'on' if calc_ok else 'off' }}" title="{{ calc_reason }}">{{ "연결됨" if calc_ok else "안 넣음" }}</span>
+          <button class="btn small" type="button" data-key-toggle="key-calc">{{ "키 바꾸기" if masked.MYD_CALC_KEY else "키 넣기" }}</button>
+        </div>
+        <div class="key-box" id="key-calc" hidden>
+          <p class="how">{{ calc_reason }} · 명연당 서버는 계산만 하고 아무것도 저장하지 않아요.</p>
+          <ol>
             <li>[새 열쇠 만들기] → [복사]</li>
             <li>GitHub <b>kbg817/myeongyeondang</b> → Settings → Secrets and variables → Actions → New repository secret,
               이름 <code>JISIKIN_CALC_KEY</code> 에 붙여넣기</li>
             <li>그 저장소 Actions → <b>Ops - Set jisikin calc key (prod)</b> → Run workflow (action: <b>on</b>)</li>
-            <li>여기서 [키 저장] → 아래 [연결 점검]</li>
+            <li>여기서 [키 저장] → 위 [연결 점검]</li>
           </ol>
-          <label>열쇠
-            <input name="MYD_CALC_KEY" id="calc-key" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.MYD_CALC_KEY) if masked.MYD_CALC_KEY else '[새 열쇠 만들기]로 만들기' }}">
-          </label>
-          <button class="btn small" id="calc-new" type="button">새 열쇠 만들기</button>
-          <button class="btn small" id="calc-copy" type="button" hidden>복사</button>
-        </details>
-        <p class="muted" style="font-size:12px;margin:4px 0 8px">
-          비워둔 칸은 기존 값을 유지합니다. 지우려면 <b>삭제</b> 라고 입력하세요.
-          키는 이 프로그램의 <code>.env</code> 파일에만 저장됩니다.
-        </p>
-        <button class="btn primary" type="submit">키 저장</button>
-        {% if not has_naver_keys %}
-        <details style="margin-top:10px;font-size:13px" open>
-          <summary><b>네이버 검색 API 키 발급 방법 (하루 25,000회 무료)</b></summary>
-          <p class="muted" style="margin:6px 0">2026년부터 새 키는 네이버 개발자센터가 아니라 <b>네이버클라우드 NAVER API HUB</b> 에서 발급합니다.</p>
-          <ol style="padding-left:18px;margin:6px 0">
-            <li><a href="https://www.ncloud.com" target="_blank" rel="noopener">ncloud.com</a> 회원가입·로그인 (결제수단 등록을 요구할 수 있음)</li>
-            <li><b>콘솔</b> → All Services → Application Services → <b>NAVER API HUB</b> → 이용 신청</li>
-            <li>왼쪽 <b>Application</b> → <b>[Application 등록]</b> → API 목록에서 <b>검색</b> 선택 → [다음] → 이름 입력 → [완료]</li>
-            <li>만든 Application 선택 → API 관리 → <b>[인증 정보]</b> 에서 Client ID / Client Secret 복사</li>
-            <li>위 칸에 붙여넣고 [키 저장] → 아래 [연결 점검]</li>
-          </ol>
-          <p class="muted" style="margin:6px 0">예전에 개발자센터에서 받은 키가 있다면 그 키도 그대로 쓸 수 있습니다 (자동 판별).</p>
-        </details>
+          <label>열쇠<input name="MYD_CALC_KEY" id="calc-key" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.MYD_CALC_KEY) if masked.MYD_CALC_KEY else '[새 열쇠 만들기]로 만들기' }}"></label>
+          <div class="row-btns">
+            <button class="btn small" id="calc-new" type="button">새 열쇠 만들기</button>
+            <button class="btn small" id="calc-copy" type="button" hidden>복사</button>
+            <button class="btn primary small" type="submit">키 저장</button>
+          </div>
+        </div>
+
+        <div class="conn">
+          <span class="c-name"><b>유튜브</b><span>영상 찾기 · 댓글이 보이는지 확인{% if social_keys.youtube %} · 오늘 사용량 {{ "{:,}".format(yt_used) }}{% if yt_cap %} / {{ "{:,}".format(yt_cap) }}{% endif %}{% endif %}</span></span>
+          <span class="c-state {{ 'on' if social_keys.youtube else 'off' }}">{{ "연결됨" if social_keys.youtube else "안 넣음" }}</span>
+          <button class="btn small" type="button" data-key-toggle="key-youtube">{{ "키 바꾸기" if social_keys.youtube else "키 넣기" }}</button>
+        </div>
+        <div class="key-box" id="key-youtube" hidden>
+          <label>유튜브 Data API 키<input name="YOUTUBE_API_KEY" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.YOUTUBE_API_KEY) if masked.YOUTUBE_API_KEY else 'AIza...' }}"></label>
+          <p class="how">
+            <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">Google Cloud 콘솔</a>
+            → 프로젝트 만들기 → <b>YouTube Data API v3</b> [사용] → 사용자 인증 정보 → <b>API 키 만들기</b>.
+            무료 하루 10,000 (검색 1번 ≈ 101).
+          </p>
+          <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+        </div>
+
+        <div class="conn">
+          <span class="c-name"><b>쓰레드</b><span>쓰레드 글 찾기</span></span>
+          <span class="c-state {{ 'on' if social_keys.threads else 'off' }}">{{ "연결됨" if social_keys.threads else "안 넣음" }}</span>
+          <button class="btn small" type="button" data-key-toggle="key-threads">{{ "키 바꾸기" if social_keys.threads else "키 넣기" }}</button>
+        </div>
+        <div class="key-box" id="key-threads" hidden>
+          <label>쓰레드 액세스 토큰<input name="THREADS_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_ACCESS_TOKEN) if masked.THREADS_ACCESS_TOKEN else 'THAA...' }}"></label>
+          <p class="how">
+            <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">Meta 개발자 앱</a>
+            → 사용 사례 <b>Threads API</b> → 권한 <b>threads_basic, threads_keyword_search</b> → 장기 토큰 발급.
+            앱 검수 전에는 내 계정 글만 검색돼요. 토큰은 7일마다 자동으로 연장해요.
+          </p>
+          <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+        </div>
+
+        <div class="conn">
+          <span class="c-name"><b>네이버 검색광고</b><span>검색어를 만들 때 실제 월간 검색수로 순위 매기기</span></span>
+          <span class="c-state {{ 'on' if has_ad_keys else 'off' }}">{{ "연결됨" if has_ad_keys else "안 넣음" }}</span>
+          <button class="btn small" type="button" data-key-toggle="key-ad">{{ "키 바꾸기" if has_ad_keys else "키 넣기" }}</button>
+        </div>
+        <div class="key-box" id="key-ad" hidden>
+          <p class="how">
+            <a href="https://searchad.naver.com" target="_blank" rel="noopener">searchad.naver.com</a> 가입 →
+            도구 → API 사용 관리 → 발급 (광고비 없이 무료)
+          </p>
+          <label>CUSTOMER_ID<input name="NAVER_AD_CUSTOMER_ID" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_AD_CUSTOMER_ID) if masked.NAVER_AD_CUSTOMER_ID else '숫자' }}"></label>
+          <label>액세스라이선스<input name="NAVER_AD_ACCESS_LICENSE" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_AD_ACCESS_LICENSE) if masked.NAVER_AD_ACCESS_LICENSE else '붙여넣기' }}"></label>
+          <label>비밀키<input name="NAVER_AD_SECRET_KEY" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.NAVER_AD_SECRET_KEY) if masked.NAVER_AD_SECRET_KEY else '붙여넣기' }}"></label>
+          <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+        </div>
+      </form>
+      <p class="note">키는 [키 넣기]를 누를 때만 입력 칸이 열려요. 저장된 키는 다시 보이지 않아요. 비워 둔 칸은 그대로 두고, 지우려면 <b>삭제</b>라고 쓰고 저장하세요.</p>
+    </section>
+  </div>
+
+  <div>
+    <section class="panel" id="products">
+      <h2>제품 수집</h2>
+      {% if products_saved %}<div class="ok">저장했어요. 새로 분류했어요.</div>{% endif %}
+      <p class="lead">끄면 그 제품 글은 더 찾지 않고 위쪽 제품 목록에서도 빠져요. 지난 작업 기록과 키워드 설정은 그대로 남고, 다시 켜면 바로 이어서 찾아요.</p>
+      {% for p in products %}
+      <form class="prod" method="post" action="/settings/products">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="product" value="{{ p.id }}">
+        <span class="dot" style="--c:{{ p.color }}"></span>
+        <span class="p-name">{{ p.name }}</span>
+        <span class="p-state">{{ "멈춤" if p.paused else "찾는 중" }}</span>
+        {% if p.paused %}
+        <button class="switch" name="action" value="resume" title="다시 수집" aria-label="{{ p.name }} 다시 수집"></button>
+        {% else %}
+        <button class="switch on" name="action" value="pause" title="수집 멈춤" aria-label="{{ p.name }} 수집 멈춤" onclick="return confirm('{{ p.name }} 수집을 멈출까요?')"></button>
         {% endif %}
       </form>
+      {% endfor %}
+    </section>
 
-      <div class="panel">
-        <h2>연결 상태</h2>
-        <dl>
-          <dt>수집 방식</dt>
-          <dd>{{ "네이버 검색 API" if mode == "api" else "웹 검색 모드" }} <span class="muted">(source: {{ source }})</span></dd>
-          <dt>네이버 API 키</dt>
-          <dd class="{{ 'ok-dot' if has_naver_keys else 'no-dot' }}">{{ "있음" if has_naver_keys else "없음" }}</dd>
-          <dt>자동 수집</dt>
-          <dd>{{ (interval ~ "분마다") if interval else "꺼짐" }}
-            {% if interval and interval_setting and interval > interval_setting and mode == "api" %}
-            <br><span class="muted" style="font-size:12px">검색어가 많아 하루 호출 상한을 넘지 않도록 {{ interval_setting }}분 → {{ interval }}분으로 자동 조정했습니다.</span>
-            {% endif %}
-          </dd>
-          <dt>검색어 수</dt>
-          <dd>{{ query_count }}개</dd>
-          {% if mode == "api" %}
-          <dt>API 호출</dt>
-          <dd>오늘 <b>{{ "{:,}".format(api_used) }}회</b> 사용
-            {% if api_cap %} / 하루 상한 {{ "{:,}".format(api_cap) }}회{% endif %}
-            <br><span class="muted" style="font-size:12px">새 질문 수집에 하루 약 {{ "{:,}".format(api_calls) }}회 예상 · 네이버 무료 {{ "{:,}".format(api_limit) }}회/일</span>
-            {% if not api_cap %}<br><b style="color:#dc2626">상한이 꺼져 있습니다. 무료 한도를 넘으면 네이버가 거부하거나 과금될 수 있습니다.</b>{% endif %}
-          </dd>
+    <section class="panel" id="ai-usage">
+      <h2>AI 사용량 · 이번 달</h2>
+      <div class="usage-num">
+        <b>${{ "%.2f"|format(ai_usage.cost) }}</b>
+        <span class="muted">약 {{ "{:,}".format((ai_usage.cost * krw_per_usd)|round|int) }}원 · {{ ai_usage.calls }}회</span>
+      </div>
+      <div class="usage-list">
+        {% for kind, label in usage_kinds.items() %}{% if ai_usage.kinds.get(kind) %}
+        <span>{{ label }} {{ ai_usage.kinds[kind].calls }}회 · ${{ "%.2f"|format(ai_usage.kinds[kind].cost) }}</span>
+        {% endif %}{% endfor %}
+        <span>지난달 ${{ "%.2f"|format(ai_usage_last.cost) }} ({{ ai_usage_last.calls }}회)</span>
+        <span>모델 {{ ai_model }} · 생각 깊이 {{ ai_effort }}</span>
+      </div>
+      <p class="note">
+        Claude 구독(Pro·Max)과는 별개로 Claude Console 의 API 크레딧에서 나가요. 추정치예요.
+        정확한 청구액과 월 사용 한도는 Console 에서 확인·설정하세요. (1달러 {{ "{:,}".format(krw_per_usd) }}원으로 계산)
+      </p>
+    </section>
+
+    <section class="panel" id="collect">
+      <h2>찾는 주기 · 사용량</h2>
+      <dl class="facts">
+        <dt>새 질문</dt>
+        <dd>{{ (interval ~ "분마다") if interval else "자동으로 찾기 꺼짐" }} · 검색어 {{ query_count }}개
+          {% if interval and interval_setting and interval > interval_setting and mode == "api" %}
+          <br><span class="muted">검색어가 많아 하루 호출 상한을 넘지 않도록 {{ interval_setting }}분 → {{ interval }}분으로 자동 조정했어요.</span>
           {% endif %}
-          <dt>상위노출 확인</dt>
-          <dd>{% if exposure_hours %}{{ exposure_hours }}시간마다, 검색어 {{ exposure_count }}개{% elif exposure_count %}꺼짐 (검색어 {{ exposure_count }}개){% else %}검색어 없음{% endif %}</dd>
-          <dt>유튜브 · 쓰레드</dt>
-          <dd>유튜브 키 <span class="{{ 'ok-dot' if social_keys.youtube else 'no-dot' }}">{{ "있음" if social_keys.youtube else "없음" }}</span>
-            · 쓰레드 토큰 <span class="{{ 'ok-dot' if social_keys.threads else 'no-dot' }}">{{ "있음" if social_keys.threads else "없음" }}</span>
-            <br>{% if social_hours %}{{ social_hours }}시간마다, 검색어 {{ social_query_count }}개{% elif social_keys.youtube or social_keys.threads %}자동 수집 꺼짐 (social_interval_hours: 0){% else %}키를 넣으면 자동 수집{% endif %}
-            {% if social_keys.youtube %}<br><span class="muted" style="font-size:12px">유튜브 오늘 사용량 {{ "{:,}".format(yt_used) }}{% if yt_cap %} / 상한 {{ "{:,}".format(yt_cap) }}{% endif %}
-              · 1회 수집 ≈ {{ "{:,}".format(social_query_count * 101) }}</span>
-              {% if social_hours and yt_cap and social_query_count * 101 * (24 // social_hours) > yt_cap %}
-              <br><b style="color:#dc2626;font-size:12px">검색어가 많아 하루 상한을 넘습니다. social_interval_hours 를 늘리거나 social.keywords 를 줄이세요.</b>
-              {% endif %}
+        </dd>
+        {% if mode == "api" %}
+        <dt>네이버 API</dt>
+        <dd>오늘 <b>{{ "{:,}".format(api_used) }}회</b> 사용{% if api_cap %} / 하루 상한 {{ "{:,}".format(api_cap) }}회{% endif %}
+          <br><span class="muted">새 질문 찾기에 하루 약 {{ "{:,}".format(api_calls) }}회 예상 · 네이버 무료 {{ "{:,}".format(api_limit) }}회/일</span>
+          {% if not api_cap %}<br><b class="bad-txt">상한이 꺼져 있어요. 무료 한도를 넘으면 네이버가 거부하거나 과금될 수 있어요.</b>{% endif %}
+        </dd>
+        {% endif %}
+        <dt>상위노출</dt>
+        <dd>{% if exposure_hours %}{{ exposure_hours }}시간마다 · 검색어 {{ exposure_count }}개{% elif exposure_count %}꺼짐 (검색어 {{ exposure_count }}개){% else %}검색어 없음{% endif %}</dd>
+        <dt>유튜브 · 쓰레드</dt>
+        <dd>{% if social_hours %}{{ social_hours }}시간마다 · 검색어 {{ social_query_count }}개{% elif social_keys.youtube or social_keys.threads %}자동으로 찾기 꺼짐 (social_interval_hours: 0){% else %}키를 넣으면 자동으로 찾아요{% endif %}
+          {% if social_keys.youtube %}<br><span class="muted">1번 찾을 때 유튜브 사용량 ≈ {{ "{:,}".format(social_query_count * 101) }}</span>
+            {% if social_hours and yt_cap and social_query_count * 101 * (24 // social_hours) > yt_cap %}
+            <br><b class="bad-txt">검색어가 많아 하루 상한을 넘어요. social_interval_hours 를 늘리거나 social.keywords 를 줄이세요.</b>
             {% endif %}
-          </dd>
-          <dt>AI 초안</dt>
-          <dd class="{{ 'ok-dot' if ai_ok else 'no-dot' }}">{{ ai_reason }}</dd>
-          <dt>명연당 계산</dt>
-          <dd class="{{ 'ok-dot' if calc_ok else 'no-dot' }}">{{ calc_reason }}
-            {% if calc_products %}<br><span class="muted" style="font-size:12px">쓰는 제품: {{ calc_products|join(", ") }}</span>{% endif %}</dd>
-        </dl>
-        <div style="margin-top:12px">
-          <button class="btn" id="d-run" type="button">연결 점검</button>
-          <span class="muted" style="font-size:12px">네이버에서 실제로 질문을 읽어오는지 확인합니다 (10초 정도)</span>
-        </div>
-        <pre class="diag" id="d-result" hidden></pre>
-        <button class="btn small" id="d-copy" type="button" hidden>결과 복사</button>
-      </div>
-
-      <div class="panel" id="ai-usage">
-        <h2>AI 사용량 <span class="muted" style="font-weight:normal;font-size:12px">(Claude API · 추정)</span></h2>
-        <dl>
-          <dt>모델</dt>
-          <dd>{{ ai_model }} <span class="muted">· 생각 깊이 {{ ai_effort }}</span></dd>
-          <dt>이번 달</dt>
-          <dd><b>${{ "%.2f"|format(ai_usage.cost) }}</b>
-            <span class="muted">(약 {{ "{:,}".format((ai_usage.cost * krw_per_usd)|round|int) }}원 · {{ ai_usage.calls }}회)</span>
-            {% for kind, label in usage_kinds.items() %}{% if ai_usage.kinds.get(kind) %}
-            <br><span class="muted" style="font-size:12px">{{ label }} {{ ai_usage.kinds[kind].calls }}회 · ${{ "%.2f"|format(ai_usage.kinds[kind].cost) }}</span>
-            {% endif %}{% endfor %}
-          </dd>
-          <dt>지난달</dt>
-          <dd>${{ "%.2f"|format(ai_usage_last.cost) }} <span class="muted">({{ ai_usage_last.calls }}회)</span></dd>
-        </dl>
-        <p class="muted" style="font-size:12px;margin:8px 0 0">
-          Claude 구독(Pro·Max)과는 별개로 Claude Console 의 API 크레딧에서 나갑니다.
-          정확한 청구액과 월 사용 한도는 Console 에서 확인·설정하세요. (원화는 1달러 {{ "{:,}".format(krw_per_usd) }}원으로 계산)
-        </p>
-      </div>
-
-      <div class="panel test">
-        <h2>분류 테스트</h2>
-        <p class="muted" style="font-size:13px;margin-top:0">질문 예시를 넣어 어떤 제품·카테고리로 잡히는지 확인하세요. (저장된 설정 기준)</p>
-        <input id="t-title" placeholder="질문 제목">
-        <textarea id="t-body" rows="3" placeholder="질문 본문 (선택)"></textarea>
-        <button class="btn" id="t-run" type="button">테스트</button>
-        <div class="test-result" id="t-result"></div>
-      </div>
-
-      <div class="panel">
-        <h2>최근 수집 기록</h2>
-        <table class="runs">
-          <tr><th>시작</th><th>종류</th><th>새 글</th><th>관련/노출</th><th>상세</th></tr>
-          {% for r in runs %}
-          <tr>
-            <td>{{ r.started_at[5:16].replace("T", " ") }}</td>
-            <td>{{ "상위노출" if r.mode == "exposure" else "유튜브·쓰레드" if r.mode == "social" else "새 질문" }}</td>
-            <td>{{ r.new_total }}</td>
-            <td>{{ r.fetched if r.mode == "exposure" else r.new_relevant }}</td>
-            <td>{{ r.details }}</td>
-          </tr>
-          {% if r.errors %}<tr><td colspan="5" class="err">{{ r.errors[:3] | join(" / ") }}</td></tr>{% endif %}
-          {% else %}
-          <tr><td colspan="5" class="muted">기록 없음</td></tr>
-          {% endfor %}
-        </table>
-      </div>
-    </aside>
+          {% endif %}
+        </dd>
+      </dl>
+    </section>
   </div>
 </div>
+
+<details class="panel" id="config" {% if error or saved %}open{% endif %}>
+  <summary><b>고급 · 설정 파일 (config.yaml)</b> <span class="muted">키워드 · 카테고리 · 목표 · 주기</span></summary>
+  {% if error %}<div class="error"><b>저장하지 못했습니다.</b> {{ error }}</div>{% endif %}
+  {% if saved %}<div class="ok">저장했어요. 저장된 질문도 새 설정으로 다시 분류했어요.</div>{% endif %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <textarea class="config" name="config" spellcheck="false" aria-label="설정 파일">{{ config_text }}</textarea>
+    <p class="note">들여쓰기(스페이스)가 중요해요. 파일 안의 설명(# 주석)을 참고하세요. 저장하면 형식을 검사한 뒤 반영하고, 문제가 있으면 저장하지 않아요.</p>
+    <button class="btn primary" type="submit">저장</button>
+  </form>
+</details>
+
+<details class="panel test">
+  <summary><b>분류 테스트</b> <span class="muted">질문 예시가 어떤 제품·주제로 잡히는지</span></summary>
+  <input id="t-title" placeholder="질문 제목" aria-label="질문 제목">
+  <textarea id="t-body" rows="3" placeholder="질문 본문 (선택)" aria-label="질문 본문"></textarea>
+  <div><button class="btn" id="t-run" type="button">테스트</button></div>
+  <div class="test-result" id="t-result"></div>
+</details>
+
+<details class="panel">
+  <summary><b>최근 수집 기록</b> <span class="muted">최근 15번</span></summary>
+  <div class="table-wrap">
+    <table class="runs">
+      <tr><th>시작</th><th>종류</th><th class="num">새 글</th><th class="num">관련/노출</th><th>상세</th></tr>
+      {% for r in runs %}
+      <tr>
+        <td>{{ r.started_at[5:16].replace("T", " ") }}</td>
+        <td>{{ "상위노출" if r.mode == "exposure" else "유튜브·쓰레드" if r.mode == "social" else "카페" if r.mode == "cafe" else "작업 결과 확인" if r.mode == "track" else "새 질문" }}</td>
+        <td class="num">{{ r.new_total }}</td>
+        <td class="num">{{ r.fetched if r.mode == "exposure" else r.new_relevant }}</td>
+        <td>{{ r.details }}</td>
+      </tr>
+      {% if r.errors %}<tr><td colspan="5" class="err">{{ r.errors[:3] | join(" / ") }}</td></tr>{% endif %}
+      {% else %}
+      <tr><td colspan="5" class="muted">기록 없음</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+</details>
 {% endblock %}
 
 {% block scripts %}
 <script>
+// [키 넣기]: 누를 때만 입력 칸이 열림
+document.querySelectorAll("[data-key-toggle]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const box = document.getElementById(btn.dataset.keyToggle);
+    box.hidden = !box.hidden;
+    btn.setAttribute("aria-expanded", box.hidden ? "false" : "true");
+    if (!box.hidden) box.querySelector("input")?.focus();
+  });
+});
+document.getElementById("add-user-btn")?.addEventListener("click", () => {
+  const input = document.getElementById("add-user-name");
+  input.scrollIntoView({ block: "center", behavior: "smooth" });
+  input.focus();
+});
+
 document.getElementById("t-run").addEventListener("click", async () => {
   const out = document.getElementById("t-result");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -283,22 +312,22 @@ document.getElementById("t-run").addEventListener("click", async () => {
     body: JSON.stringify({title: document.getElementById("t-title").value, body: document.getElementById("t-body").value}),
   });
   const data = await res.json();
-  if (!data.matches.length) { out.innerHTML = "어느 제품과도 매칭되지 않았습니다."; return; }
+  if (!data.matches.length) { out.innerHTML = "어느 제품과도 맞지 않았어요."; return; }
   out.innerHTML = data.matches.map((m) => `
     <div style="margin-bottom:6px">
-      <b>${esc(m.product_name)}</b> — 점수 ${m.score} ${m.relevant ? "✅ 수집됨" : "⚠️ 점수 부족 (min_score 미만)"}<br>
-      <span class="muted">키워드: ${esc(m.keywords.join(", ") || "-")} / 카테고리: ${esc(m.categories.join(", ") || "-")}</span>
+      <b>${esc(m.product_name)}</b> — 점수 ${m.score} ${m.relevant ? "<b class='ok-txt'>찾아옴</b>" : "<span class='muted'>점수 부족 (min_score 미만)</span>"}<br>
+      <span class="muted">키워드: ${esc(m.keywords.join(", ") || "-")} / 주제: ${esc(m.categories.join(", ") || "-")}</span>
     </div>`).join("");
 });
 
 document.getElementById("d-run").addEventListener("click", async (ev) => {
   const btn = ev.currentTarget, out = document.getElementById("d-result"), copy = document.getElementById("d-copy");
   btn.disabled = true; btn.textContent = "점검 중…";
-  out.hidden = false; out.textContent = "네이버에 연결해 보는 중입니다…";
+  out.hidden = false; out.textContent = "네이버에 연결해 보는 중이에요…";
   try {
     const res = await fetch("/api/diagnose", {method: "POST", headers: {"Content-Type": "application/json", "X-Jisikin": "1"}, body: "{}"});
     const data = await res.json();
-    out.textContent = (data.ok ? "✅ 모두 정상입니다.\n\n" : "⚠️ 확인이 필요한 항목이 있습니다. 아래 결과를 복사해서 Claude 에게 보내주세요.\n\n") + data.lines.join("\n");
+    out.textContent = (data.ok ? "✅ 모두 정상이에요.\n\n" : "⚠️ 확인이 필요한 항목이 있어요. 아래 결과를 복사해서 Claude 에게 보내 주세요.\n\n") + data.lines.join("\n");
     copy.hidden = false;
   } catch (e) {
     out.textContent = "점검 실패: " + e.message;

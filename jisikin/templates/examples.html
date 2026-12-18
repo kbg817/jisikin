@@ -1,25 +1,26 @@
 {% extends "base.html" %}
 {% block title %}답변 예시 - 답변·댓글 센터{% endblock %}
-{% block status %}답변 예시 · AI 초안이 참고할 모범 답변{% endblock %}
 {% block body %}
-<div class="wrap">
-  <div class="panel">
-    <h2>AI 초안이 참고할 모범 답변 · 댓글</h2>
-    <p class="muted" style="margin:0 0 6px;font-size:14px">
-      지식iN 답변과 유튜브 댓글은 말투·길이가 달라서 <b>따로</b> 학습합니다. 아래에서 <b>지식iN 답변 / 유튜브 댓글</b>을 골라 관리하세요.
-      <b>⭐를 단 것</b>(제품마다 지식iN·유튜브 각각 최대 20개)을 AI 가 참고해서 말투·구성·길이를 맞춥니다. 질문 유형(예: 재회, 짝사랑, 궁합)마다 골고루 넣어 두면, AI 가 이번 질문과 가장 비슷한 예시를 골라 따라 씁니다.
-    </p>
-    <p class="muted" style="margin:0;font-size:14px">
-      직원이 AI 초안을 고쳐서 올리고 <b>[✓ 답변 달았어요] / [✓ 댓글 달았어요]</b>를 누르면 그 글이 '직원이 올린 답변·댓글'에 자동으로 쌓입니다.
-      잘 쓴 것에 ⭐를 달아 주세요. 쓰레드 답글 초안도 유튜브 댓글 예시를 참고합니다.
-    </p>
-    <div id="ex-note"></div>
+<header class="page-head">
+  <div class="ph-text">
+    <h1>답변 예시</h1>
+    <p>AI 초안이 참고할 모범 답변·댓글이에요. <b>⭐를 단 것</b>을 보고 말투·구성·길이를 맞춰요.</p>
   </div>
-
-  <div class="seg ex-channels" id="ex-channels" role="tablist" aria-label="어디에 쓸 예시"></div>
-  <nav class="tabs" id="ex-tabs"></nav>
-  <div id="ex-body"><div class="empty">불러오는 중…</div></div>
-</div>
+</header>
+<section class="panel">
+  <p class="lead">
+    지식iN 답변과 댓글은 말투·길이가 달라서 <b>따로</b> 배워요. 제품마다 지식iN·댓글 각각 최대 20개까지 ⭐를 달 수 있어요.
+    질문 유형(예: 재회, 짝사랑, 궁합)마다 골고루 넣어 두면 AI 가 이번 질문과 가장 비슷한 예시를 골라 따라 써요.
+  </p>
+  <p class="lead" style="margin:0">
+    직원이 AI 초안을 고쳐서 올리고 <b>[답변 달았어요] / [댓글 달았어요]</b>를 누르면 그 글이 '직원이 올린 답변·댓글'에 자동으로 쌓여요.
+    잘 쓴 것에 ⭐를 달아 주세요. 쓰레드 답글 초안도 유튜브 댓글 예시를 참고해요.
+  </p>
+  <div id="ex-note"></div>
+</section>
+<div><div class="seg ex-channels" id="ex-channels" role="tablist" aria-label="어디에 쓸 예시"></div></div>
+<nav class="pills" id="ex-tabs" aria-label="제품"></nav>
+<div id="ex-body"><div class="loading">불러오는 중…</div></div>
 <div class="toast" id="toast"></div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='examples.js') }}"></script>{% endblock %}

@@ -592,6 +592,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
                 "next_at": iso(state.next_track_at or state.next_track_time()),
                 "last_run": track_runs[0] if track_runs else None,
                 "youtube": bool(social_status().get("youtube")),
+                "problems": state.store.problem_count(),
             },
             exposure={
                 "keywords": len(state.exposure_targets()),
@@ -1304,6 +1305,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             products=[{"id": p.id, "name": p.name, "color": p.color, "paused": False} for p in cfg.products]
             + [{"id": p.id, "name": p.name, "color": p.color, "paused": True} for p in cfg.paused],
             products_saved=request.args.get("products_saved") == "1",
+            goals={"지식iN": cfg.settings.goal_kin, "카페": cfg.settings.goal_cafe, "유튜브": cfg.settings.goal_youtube},
             admin_name=auth.admin_username(),
             admin_stats=admin_stats,
             users_saved=request.args.get("users_saved") == "1",

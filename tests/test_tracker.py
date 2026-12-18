@@ -228,3 +228,18 @@ def test_like_counts_from_like_module():
     assert kin_answer_position(html, MINE, client) == {"rank": 2, "total": 2, "likes": 4, "top_likes": 9}
     assert client.calls[0][1]["q"] == "KIN[a1]|KIN[a2]"
     assert kin_answer_position(html, MINE) == {"rank": 2, "total": 2}  # 클라이언트 없으면 순위만
+
+
+def test_problem_count_uses_latest_check_of_done_items(store_with_work):
+    """왼쪽 메뉴 [작업 결과] 옆 '안 보임 N': 마지막 확인이 안 보임·삭제·댓글 막힘인 완료 글 수."""
+    store = store_with_work
+    assert store.problem_count() == 0
+    store.add_answer_check("1", "missing")
+    store.add_answer_check("2", "visible")
+    store.add_answer_check("2", "gone")          # 마지막 확인 기준
+    store.add_answer_check("3", "missing")
+    store.add_answer_check("3", "visible")       # 다시 보이면 빠짐
+    store.add_answer_check("yt:a", "comments_off")
+    assert store.problem_count() == 3
+    store.set_status("1", "new")                 # 할 일로 되돌린 글은 세지 않음
+    assert store.problem_count() == 2
