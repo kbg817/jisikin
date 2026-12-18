@@ -9,7 +9,14 @@ const WORDS = {
   kin: { q: "질문", a: "답변", done: "✓ 답변 달았어요", where: "지식iN" },
   youtube: { q: "영상", a: "댓글", done: "✓ 댓글 달았어요", where: "유튜브" },
   cafe: { q: "카페 글", a: "댓글", done: "✓ 댓글 달았어요", where: "카페" },
+  th_post: { q: "참고한 글", a: "새 글", done: "깨끗하게 복사하기", where: "쓰레드" },
+  th_comment: { q: "남의 글", a: "댓글", done: "댓글 달았어요", where: "쓰레드" },
+  th_reply: { q: "받은 답글", a: "답글", done: "바로 답하기 / 복사만", where: "쓰레드" },
 };
+// 쓰레드는 한 탭 안에서 새 글 · 남의 글 댓글 · 내 글 답글로 나눔
+const TH = [["th_post", "새 글 (바꿔 쓰기)"], ["th_comment", "남의 글 댓글"], ["th_reply", "내 글 답글"]];
+const isTh = (c) => c.startsWith("th_");
+const visibleProducts = () => data.products.filter((p) => isTh(channel) || !p.threads_only);
 const W = () => WORDS[channel];
 // AI 지시문: 저장 안 한 글 (제품·채널을 바꿔도 남아 있게) {"kin:sinui": "..."}
 const unsaved = {};
@@ -18,6 +25,9 @@ const PROMPT_EXAMPLE = {
   kin: "예)\n- 질문자의 상황에 먼저 공감하고, 물어본 것에 바로 답한다.\n- 제품은 마지막에 한 번만, 지인에게 말하듯 짧게 꺼낸다.\n- '추천드려요', '도움이 되실 거예요' 같은 광고 말투는 쓰지 않는다.\n- 3문단 이내, 존댓말.",
   youtube: "예)\n- 영상 내용 중 한 가지를 콕 집어 반응한다.\n- 제품 이야기는 꼭 필요할 때만 한 문장으로.\n- 2~3문장, 이모지는 1개까지.",
   cafe: "예)\n- 글쓴이 고민에 먼저 답하고, 내 경험처럼 자연스럽게 쓴다.\n- 제품 이름은 한 번만, 광고처럼 보이지 않게.\n- 2~4문장, 존댓말.",
+  th_post: "예)\n- 첫 줄은 엄마들이 '우리 애도?' 할 상황 한 줄로.\n- 제품 이야기는 끝에서 한 문장만, 광고 말투 없이.\n- 짧은 문단 4~6줄, 물음으로 끝내기.",
+  th_comment: "예)\n- 글쓴이 고민에 먼저 공감 한두 문장.\n- 우리 집도 그랬다는 식으로 제품을 자연스럽게.\n- 끝 줄은 '파파로운 한우칩 한번 드셔 보세요 · 프로필에 있어요'.",
+  th_reply: "예)\n- 물어본 것에 바로 답하기.\n- 모르는 건 지어내지 말고 [ ] 칸으로 비워 두기.\n- 사려는 질문이면 '프로필에 있어요'로 안내.",
 };
 const promptKey = () => `${channel}:${current}`;
 
@@ -46,13 +56,33 @@ async function api(path, body) {
 
 async function load() {
   data = await api("/api/examples");
-  try { channel = localStorage.getItem("jisikin.exChannel") || channel; } catch (e) { /* 무시 */ }
+  const fromHash = location.hash.slice(1);
+  if (data.channels.find((c) => c.id === fromHash)) channel = fromHash;  // 쓰레드 칸의 [지시문·예시 고치기]에서 옴
+  else { try { channel = localStorage.getItem("jisikin.exChannel") || channel; } catch (e) { /* 무시 */ } }
   if (!data.channels.find((c) => c.id === channel)) channel = "kin";
-  if (!current || !data.products.find((p) => p.id === current)) {
+  if (!current || !visibleProducts().find((p) => p.id === current)) {
     try { current = localStorage.getItem("jisikin.exProduct") || ""; } catch (e) { /* 무시 */ }
-    if (!data.products.find((p) => p.id === current)) current = data.products[0]?.id || "";
+    if (!visibleProducts().find((p) => p.id === current)) current = visibleProducts()[0]?.id || "";
   }
   render();
+}
+
+function fixProduct() {
+  if (!visibleProducts().find((p) => p.id === current)) current = visibleProducts()[0]?.id || "";
+}
+
+// 쓰레드 새 글: 조회가 많았던 내 글을 골라 예시로
+async function showPicker() {
+  const box = $("#ex-pick");
+  box.innerHTML = '<div class="loading">불러오는 중…</div>';
+  try {
+    const d = await api("/api/threads/mine/top");
+    box.innerHTML = d.items.length ? `<ul class="th-list">${d.items.map((x, i) => `<li><div>${esc((x.text || "").slice(0, 140))}
+      <div class="muted" style="font-size:12px">조회 ${x.views == null ? "-" : x.views.toLocaleString("ko-KR")} · 좋아요 ${x.likes ?? "-"} · ${day(x.timestamp)}${x.origin === "bench" ? " · 벤치마킹한 글" : ""}</div></div>
+      <button class="btn small" data-pick="${i}">예시로 넣기</button></li>`).join("")}</ul>`
+      : '<div class="empty small">아직 가져온 내 글이 없어요. 쓰레드 토큰을 넣으면 매시간 가져와요.</div>';
+    box.dataset.items = JSON.stringify(d.items);
+  } catch (e) { box.innerHTML = `<div class="empty small">${esc(e.message)}</div>`; }
 }
 
 function cardHtml(ex) {
@@ -153,29 +183,55 @@ function render() {
     '<p class="err" style="font-size:13px;margin:8px 0 0">Claude API 키가 없어 AI 초안이 꺼져 있습니다. [설정] → API 키에서 넣으면 여기의 ⭐ 예시가 초안에 쓰입니다.</p>';
 
   const w = W();
-  $("#ex-channels").innerHTML = data.channels.map((c) => {
+  $("#ex-channels").innerHTML = data.channels.filter((c) => !isTh(c.id)).map((c) => {
     const n = data.items.filter((x) => x.channel === c.id && x.starred).length;
     return `<button type="button" data-channel="${esc(c.id)}" class="${c.id === channel ? "on" : ""}" aria-selected="${c.id === channel}">
       <span class="pf ${({ kin: "kin", cafe: "cf" })[c.id] || "yt"} mini">${({ kin: "N", cafe: "C" })[c.id] || "▶"}</span>${esc(c.name)} <span class="muted">⭐ ${n}</span></button>`;
-  }).join("");
+  }).join("") + (() => {
+    const n = data.items.filter((x) => isTh(x.channel) && x.starred).length;
+    const on = isTh(channel);
+    return `<button type="button" data-channel="${on ? esc(channel) : "th_post"}" class="${on ? "on" : ""}" aria-selected="${on}">
+      <span class="pf th mini">@</span>쓰레드 <span class="muted">⭐ ${n}</span></button>`;
+  })();
 
-  $("#ex-tabs").innerHTML = data.products.map((p) => `
+  $("#ex-tabs").innerHTML = visibleProducts().map((p) => `
     <button class="tab ${p.id === current ? "active" : ""}" data-product="${esc(p.id)}" style="--c:${esc(p.color)}">
       <span class="dot"></span>${esc(p.name)} <span class="n">⭐ ${p.starred[channel] || 0}/${data.max}</span></button>`).join("");
 
   const p = data.products.find((x) => x.id === current);
   if (!p) { $("#ex-body").innerHTML = ""; return; }
+  const thSeg = isTh(channel) ? `<div class="seg ex-th-seg" role="tablist" aria-label="쓰레드 어디에 쓸 예시">${TH.map(([id, name]) =>
+    `<button type="button" data-channel="${id}" class="${id === channel ? "on" : ""}">${name}</button>`).join("")}</div>` : "";
   const mine = data.items.filter((x) => x.product === p.id && x.channel === channel);
   const starred = mine.filter((x) => x.starred);
   const rest = mine.filter((x) => !x.starred);
   const full = (p.starred[channel] || 0) >= data.max;
-  const hint = channel === "kin"
-    ? "예전에 채택된 답변 등을 붙여넣으세요"
-    : channel === "cafe"
-      ? "반응이 좋았던 우리 카페 댓글(글쓴이가 고맙다고 한 것 등)을 붙여넣으세요"
-      : "반응이 좋았던 우리 댓글(좋아요·답글이 많이 달린 것 등)을 붙여넣으세요";
+  const hint = {
+    kin: "예전에 채택된 답변 등을 붙여넣으세요",
+    cafe: "반응이 좋았던 우리 카페 댓글(글쓴이가 고맙다고 한 것 등)을 붙여넣으세요",
+    th_post: "반응 좋았던 우리 쓰레드 글을 붙여넣으세요",
+    th_comment: "반응 좋았던 우리 쓰레드 댓글을 붙여넣으세요",
+    th_reply: "손님이 좋아했던 우리 답을 붙여넣으세요",
+  }[channel] || "반응이 좋았던 우리 댓글(좋아요·답글이 많이 달린 것 등)을 붙여넣으세요";
+  const restTitle = isTh(channel)
+    ? { th_post: "고쳐서 복사한 글", th_comment: "단 댓글", th_reply: "보낸 답" }[channel]
+    : `직원이 올린 ${w.a}`;
+  const restEmpty = isTh(channel)
+    ? { th_post: "[우리 글로 바꿔 쓰기]에서 고친 글을 복사하면 여기 쌓여요.", th_comment: "[댓글 달 글]에서 [댓글 달았어요]를 누르면 여기 쌓여요.", th_reply: "[답글함]에서 답을 보내면 여기 쌓여요." }[channel]
+    : `직원이 AI 초안으로 ${w.a}을 달고 [${w.done}]를 누르면 여기에 쌓입니다.`;
+  const restBlock = isTh(channel)
+    ? `<details class="panel"><summary><b>후보 ${rest.length}개 보기</b> <span class="muted">— ${restTitle} · 잘 된 것에 ⭐를 달아 주세요</span></summary>
+        ${rest.length ? rest.map(cardHtml).join("") : `<div class="empty small">${restEmpty}</div>`}</details>`
+    : `<div class="panel">
+      <h2>${restTitle} <span class="muted">${rest.length}개 · 최근 순</span></h2>
+      ${rest.length ? rest.map(cardHtml).join("") : `<div class="empty small">${restEmpty}</div>`}
+    </div>`;
+  const picker = channel === "th_post"
+    ? `<div class="panel"><div class="panel-head"><h2>잘 된 내 글에서 고르기</h2><button class="btn small" id="ex-pick-btn">내 글 불러오기</button></div>
+        <p class="lead" style="margin:0">조회가 많았던 내 쓰레드 글을 골라 바로 ⭐ 예시로 넣어요.</p><div id="ex-pick"></div></div>`
+    : "";
 
-  $("#ex-body").innerHTML = promptHtml(p) + `
+  $("#ex-body").innerHTML = thSeg + promptHtml(p) + `
     <div class="panel" style="--c:${esc(p.color)}">
       <h2>⭐ ${w.where} ${w.a} 초안이 참고하는 예시 <span class="muted">${starred.length} / ${data.max}</span></h2>
       ${starred.length ? starred.map(cardHtml).join("") :
@@ -194,11 +250,7 @@ function render() {
       </div>
     </details>
 
-    <div class="panel">
-      <h2>직원이 올린 ${w.a} <span class="muted">${rest.length}개 · 최근 순</span></h2>
-      ${rest.length ? rest.map(cardHtml).join("") :
-        `<div class="empty small">직원이 AI 초안으로 ${w.a}을 달고 [${w.done}]를 누르면 여기에 쌓입니다.</div>`}
-    </div>`;
+    ${picker}${restBlock}`;
   fitPrompt();
 }
 
@@ -207,6 +259,8 @@ document.addEventListener("click", async (ev) => {
   if (ch) {
     channel = ch.dataset.channel;
     try { localStorage.setItem("jisikin.exChannel", channel); } catch (e) { /* 무시 */ }
+    fixProduct();
+    history.replaceState(null, "", isTh(channel) ? `#${channel}` : location.pathname);
     render();
     return;
   }
@@ -229,6 +283,19 @@ document.addEventListener("click", async (ev) => {
   if (ev.target.id === "pr-undo") {
     const p = data.products.find((x) => x.id === current);
     try { await savePrompt(p.prompts[channel].prev, "저장 전 내용으로 되돌렸어요"); } catch (e) { toast(e.message); }
+    return;
+  }
+  if (ev.target.id === "ex-pick-btn") { showPicker(); return; }
+  const pick = ev.target.closest("[data-pick]");
+  if (pick) {
+    const x = JSON.parse($("#ex-pick").dataset.items || "[]")[Number(pick.dataset.pick)];
+    try {
+      const r = await api("/api/examples/add", {
+        product: current, channel, title: `내 글 · 조회 ${x.views ?? "-"}`, question: "", answer: x.text || "",
+      });
+      toast(r.starred ? "⭐ 예시로 넣었어요" : "⭐가 꽉 차서 후보로 넣었어요");
+      await load();
+    } catch (e) { toast(e.message); }
     return;
   }
   if (ev.target.id === "ex-add") {

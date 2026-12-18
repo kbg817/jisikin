@@ -34,9 +34,23 @@ YT_SHORTS_URL = "https://www.youtube.com/shorts/{}"
 # 유튜브 할당량은 태평양 시간 자정에 초기화된다 (서머타임은 무시하고 1시간 일찍 넘어가도 상한 안이면 문제없음)
 YT_QUOTA_TZ = timezone(timedelta(hours=-8))
 
-TH_SEARCH_URL = "https://graph.threads.net/v1.0/keyword_search"
+TH_API = "https://graph.threads.net/v1.0"
+TH_SEARCH_URL = f"{TH_API}/keyword_search"
 TH_REFRESH_URL = "https://graph.threads.net/refresh_access_token"
 TH_FIELDS = "id,text,media_type,permalink,timestamp,username"
+TH_EXTRA_FIELDS = ",has_replies,is_reply,is_quote_post"   # 안 되는 앱이면 위 기본 필드만으로 다시 검색
+TH_DAILY_SEARCHES = 2200   # 키워드 검색 한도 (24시간)
+TH_INSIGHT_METRICS = "views,likes,replies,reposts,quotes,shares"
+# 쓰레드 기능별로 토큰에 있어야 하는 권한 (없으면 화면에 이 이름을 알려 줌)
+TH_PERMISSIONS = {
+    "search": "threads_keyword_search",
+    "basic": "threads_basic",
+    "insights": "threads_manage_insights",
+    "replies": "threads_read_replies",
+    "publish": "threads_content_publish",
+    "reply": "threads_manage_replies",
+    "profile": "threads_profile_discovery",
+}
 TH_REFRESH_DAYS = 7        # 장기 토큰(60일)을 이 주기로 연장해 만료되지 않게 한다
 
 MAX_FAILS = 3              # 한 곳에서 검색이 연속으로 이만큼 실패하면 이번 수집에선 그만
@@ -65,6 +79,9 @@ class SocialPost:
     comments: int | None = None
     duration: int | None = None     # (유튜브) 영상 길이(초)
     is_short: bool | None = None    # (유튜브) 숏츠 여부
+    media_type: str = ""            # (쓰레드) TEXT_POST / IMAGE / VIDEO / CAROUSEL_ALBUM ...
+    has_replies: bool | None = None  # (쓰레드) 답글이 달렸는지
+    is_reply: bool | None = None    # (쓰레드) 남의 글에 단 답글이면 True
 
 
 def parse_duration(text: str | None) -> int | None:
@@ -278,52 +295,169 @@ class YouTubeClient:
 
 # ---------------------------------------------------------------- 쓰레드
 
+class ThreadsBudget:
+    """쓰레드 키워드 검색 횟수(하루 2,200회)를 세고, 상한에 닿으면 멈춘다. 한국 날짜 기준."""
+
+    def __init__(self, store: Store, daily_limit: int = TH_DAILY_SEARCHES):
+        self.store = store
+        self.daily_limit = daily_limit
+
+    def _key(self) -> str:
+        return f"th_calls:{now_kst():%Y-%m-%d}"
+
+    def used(self) -> int:
+        return int(self.store.kv_get(self._key(), 0) or 0)
+
+    def check(self) -> None:
+        if self.daily_limit > 0 and self.used() >= self.daily_limit:
+            raise SocialError(f"오늘 쓰레드 검색 {self.daily_limit:,}회를 모두 썼습니다. 내일 다시 찾습니다.", fatal=True)
+
+    def record(self, n: int = 1) -> None:
+        self.store.kv_incr(self._key(), n)
+
+
+def _th_post(p: dict) -> SocialPost | None:
+    pid = str(p.get("id") or "")
+    if not pid:
+        return None
+    user = p.get("username") or ""
+    return SocialPost(
+        platform="threads",
+        post_id=f"th:{pid}",
+        url=p.get("permalink") or (f"https://www.threads.net/@{user}" if user else "https://www.threads.net/"),
+        body=p.get("text") or "",
+        author=user,
+        author_url=f"https://www.threads.net/@{user}" if user else "",
+        published_at=_parse_time(p.get("timestamp")),
+        media_type=p.get("media_type") or "",
+        has_replies=p.get("has_replies") if isinstance(p.get("has_replies"), bool) else None,
+        is_reply=p.get("is_reply") if isinstance(p.get("is_reply"), bool) else None,
+    )
+
+
 class ThreadsClient:
-    def __init__(self, token: str, session: requests.Session | None = None):
+    def __init__(self, token: str, session: requests.Session | None = None, budget: ThreadsBudget | None = None):
         self.token = token
         self.session = session or requests.Session()
+        self.budget = budget
+        self._extra_fields = True
 
-    def search(self, query: str, since: datetime, limit: int) -> list[SocialPost]:
-        params = {
-            "q": query, "search_type": "RECENT", "fields": TH_FIELDS,
-            "since": int(since.timestamp()), "limit": max(1, min(limit, 100)), "access_token": self.token,
-        }
+    def _call(self, method: str, url: str, params: dict, need: str = "basic") -> dict:
+        params = {**params, "access_token": self.token}
         try:
-            res = self.session.get(TH_SEARCH_URL, params=params, timeout=20)
+            if method == "POST":
+                res = self.session.post(url, data=params, timeout=30)
+            else:
+                res = self.session.get(url, params=params, timeout=20)
         except requests.RequestException as e:
             raise SocialError(f"쓰레드에 연결할 수 없습니다: {e.__class__.__name__}") from e
-        if res.status_code != 200:
-            err = _error_body(res)
-            code, msg = err.get("code"), err.get("message") or res.reason
-            if code == 190 or res.status_code == 401:
-                raise SocialError("쓰레드 토큰이 만료되었거나 올바르지 않습니다. [설정] > API 키에 새 토큰을 넣어 주세요.", fatal=True)
-            if code in (10, 200) or "permission" in msg.lower():
-                raise SocialError(
-                    "쓰레드 토큰에 키워드 검색 권한(threads_keyword_search)이 없습니다. "
-                    "Meta 개발자 앱에서 권한을 추가한 뒤 토큰을 다시 발급해 주세요.",
-                    fatal=True,
-                )
-            if code in (4, 17, 32, 613) or res.status_code == 429:
-                raise SocialError("쓰레드 검색 한도(24시간에 2,200회)에 걸렸습니다. 잠시 후 다시 시도합니다.", fatal=True)
-            raise SocialError(f"쓰레드 API 오류 ({res.status_code}): {msg}")
-        posts = []
-        for p in (res.json() or {}).get("data") or []:
-            pid = str(p.get("id") or "")
-            if not pid:
-                continue
-            user = p.get("username") or ""
-            posts.append(
-                SocialPost(
-                    platform="threads",
-                    post_id=f"th:{pid}",
-                    url=p.get("permalink") or (f"https://www.threads.net/@{user}" if user else "https://www.threads.net/"),
-                    body=p.get("text") or "",
-                    author=user,
-                    author_url=f"https://www.threads.net/@{user}" if user else "",
-                    published_at=_parse_time(p.get("timestamp")),
-                )
+        if res.status_code == 200:
+            try:
+                return res.json() or {}
+            except ValueError:
+                return {}
+        err = _error_body(res)
+        code, msg = err.get("code"), err.get("message") or res.reason
+        if code == 190 or res.status_code == 401:
+            raise SocialError("쓰레드 토큰이 만료되었거나 올바르지 않습니다. [설정] > API 키에 새 토큰을 넣어 주세요.", fatal=True)
+        if code in (10, 200) or "permission" in str(msg).lower():
+            perm = TH_PERMISSIONS.get(need, "threads_basic")
+            what = {
+                "search": "키워드 검색", "insights": "내 글 숫자 보기", "replies": "답글 읽기", "publish": "글 올리기",
+                "reply": "답글 달기", "profile": "다른 계정 글 보기",
+            }.get(need, "쓰레드 사용")
+            raise SocialError(
+                f"쓰레드 토큰에 {what} 권한({perm})이 없습니다. Meta 개발자 앱에서 권한을 추가한 뒤 토큰을 다시 발급해 주세요.",
+                fatal=True, reason="permission",
             )
-        return posts
+        if code in (4, 17, 32, 613) or res.status_code == 429:
+            raise SocialError("쓰레드 검색 한도(24시간에 2,200회)에 걸렸습니다. 잠시 후 다시 시도합니다.", fatal=True)
+        raise SocialError(f"쓰레드 API 오류 ({res.status_code}): {msg}", reason=str(code or ""))
+
+    # --- 키워드 검색 (남의 글: Meta 앱 검토를 받기 전에는 내 글만 나옴)
+    def search(self, query: str, since: datetime, limit: int, search_type: str = "RECENT") -> list[SocialPost]:
+        if self.budget:
+            self.budget.check()
+        params = {
+            "q": query, "search_type": search_type if search_type in ("TOP", "RECENT") else "RECENT",
+            "fields": TH_FIELDS + (TH_EXTRA_FIELDS if self._extra_fields else ""),
+            "since": int(since.timestamp()), "limit": max(1, min(limit, 100)),
+        }
+        try:
+            data = self._call("GET", TH_SEARCH_URL, params, need="search")
+        except SocialError as e:
+            if not (self._extra_fields and e.reason == "100"):
+                raise
+            self._extra_fields = False  # 추가 필드를 못 쓰는 앱: 기본 필드로 다시
+            data = self._call("GET", TH_SEARCH_URL, {**params, "fields": TH_FIELDS}, need="search")
+        finally:
+            if self.budget:
+                self.budget.record()
+        return [p for p in (_th_post(d) for d in data.get("data") or []) if p]
+
+    # --- 내 계정
+    def me(self) -> dict:
+        return self._call("GET", f"{TH_API}/me", {"fields": "id,username"})
+
+    def my_threads(self, limit: int = 25) -> list[dict]:
+        data = self._call(
+            "GET", f"{TH_API}/me/threads",
+            {"fields": "id,text,permalink,timestamp,media_type,username", "limit": max(1, min(limit, 100))},
+        )
+        return [d for d in data.get("data") or [] if d.get("id")]
+
+    def media_insights(self, media_id: str) -> dict[str, int]:
+        data = self._call("GET", f"{TH_API}/{media_id}/insights", {"metric": TH_INSIGHT_METRICS}, need="insights")
+        out: dict[str, int] = {}
+        for m in data.get("data") or []:
+            values = m.get("values") or []
+            v = (m.get("total_value") or {}).get("value")
+            if v is None and values:
+                v = values[-1].get("value")
+            if m.get("name") and _int(v) is not None:
+                out[m["name"]] = _int(v)
+        return out
+
+    def followers(self) -> int | None:
+        data = self._call("GET", f"{TH_API}/me/threads_insights", {"metric": "followers_count"}, need="insights")
+        for m in data.get("data") or []:
+            if m.get("name") == "followers_count":
+                return _int((m.get("total_value") or {}).get("value"))
+        return None
+
+    def replies(self, media_id: str) -> list[dict]:
+        data = self._call(
+            "GET", f"{TH_API}/{media_id}/replies",
+            {"fields": "id,text,username,timestamp,permalink", "reverse": "false"}, need="replies",
+        )
+        return [d for d in data.get("data") or [] if d.get("id")]
+
+    def publish_text(self, text: str, reply_to_id: str | None = None) -> str:
+        """글(또는 답글)을 올리고 새 글 id 를 돌려준다. 컨테이너를 만든 뒤 올리는 2단계."""
+        params = {"media_type": "TEXT", "text": text}
+        if reply_to_id:
+            params["reply_to_id"] = reply_to_id
+        need = "reply" if reply_to_id else "publish"
+        created = self._call("POST", f"{TH_API}/me/threads", params, need=need)
+        cid = created.get("id")
+        if not cid:
+            raise SocialError("쓰레드 글을 만들지 못했습니다.")
+        done = self._call("POST", f"{TH_API}/me/threads_publish", {"creation_id": cid}, need=need)
+        if not done.get("id"):
+            raise SocialError("쓰레드에 올리지 못했습니다.")
+        return str(done["id"])
+
+    # --- 다른 계정 (지켜보는 계정, 주소로 넣은 글)
+    def profile_posts(self, username: str, limit: int = 25) -> list[SocialPost]:
+        data = self._call(
+            "GET", f"{TH_API}/profile_posts",
+            {"username": username.lstrip("@"), "fields": TH_FIELDS, "limit": max(1, min(limit, 100))}, need="profile",
+        )
+        return [p for p in (_th_post(d) for d in data.get("data") or []) if p]
+
+    def oembed(self, url: str) -> dict:
+        """공개 글 주소 → {html, author_name ...}. 본문 글자는 html 안 blockquote 에서 꺼낸다."""
+        return self._call("GET", f"{TH_API}/oembed", {"url": url})
 
     def refresh(self) -> str | None:
         """장기 토큰 연장 (60일 → 새 60일). 실패하면 None."""
@@ -336,6 +470,17 @@ class ThreadsClient:
         except (requests.RequestException, ValueError):
             pass
         return None
+
+
+def oembed_text(html_text: str) -> str:
+    """oEmbed html 에서 글 본문만 꺼낸다 (태그·주소 제거)."""
+    m = re.search(r"<blockquote[^>]*>(.*?)</blockquote>", html_text or "", re.S)
+    body = m.group(1) if m else (html_text or "")
+    body = re.sub(r"<br\s*/?>", "\n", body)
+    body = re.sub(r"<a [^>]*>.*?</a>", "", body, flags=re.S)
+    body = re.sub(r"<[^>]+>", "", body)
+    lines = [html.unescape(x).strip() for x in body.split("\n")]
+    return "\n".join(x for x in lines if x).strip()
 
 
 # ---------------------------------------------------------------- 분류 · 수집
@@ -359,7 +504,7 @@ def make_clients(cfg: AppConfig, store: Store) -> dict[str, object]:
     if key:
         clients["youtube"] = YouTubeClient(key, YouTubeBudget(store, cfg.settings.youtube_daily_units), order=cfg.settings.youtube_order)
     if token:
-        clients["threads"] = ThreadsClient(token)
+        clients["threads"] = ThreadsClient(token, budget=ThreadsBudget(store))
     return clients
 
 

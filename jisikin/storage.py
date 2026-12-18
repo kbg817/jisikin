@@ -193,7 +193,10 @@ CREATE TABLE IF NOT EXISTS social_posts (
     last_seen         TEXT NOT NULL,
     draft             TEXT,
     draft_at          TEXT,
-    draft_edited      INTEGER NOT NULL DEFAULT 0
+    draft_edited      INTEGER NOT NULL DEFAULT 0,
+    media_type        TEXT NOT NULL DEFAULT '',    -- (쓰레드) TEXT_POST / IMAGE / VIDEO / CAROUSEL_ALBUM
+    has_replies       INTEGER,                     -- (쓰레드) 답글이 달렸으면 1
+    topic_product     TEXT                         -- (쓰레드) [쓰레드] 칸 주제로 찾은 글이면 그 주제의 제품
 );
 CREATE INDEX IF NOT EXISTS idx_social_list ON social_posts(platform, product, status);
 
@@ -805,12 +808,12 @@ class Store:
             ).lastrowid
 
     def capture_final_comment(self, post_id: str, product: str, by: str = "") -> int | None:
-        """댓글완료한 유튜브 영상·카페 글의 댓글(최종본)을 [유튜브 댓글]·[카페 댓글] 예시 후보로 남긴다."""
+        """댓글완료한 유튜브 영상·카페 글·쓰레드 글의 댓글(최종본)을 [유튜브 댓글]·[카페 댓글]·[쓰레드 댓글] 예시 후보로 남긴다."""
         post = self.get_social(post_id)
         comment = ((post or {}).get("draft") or "").strip()
-        if not post or not comment or post.get("platform") not in ("youtube", "cafe"):
+        if not post or not comment or post.get("platform") not in ("youtube", "cafe", "threads"):
             return None
-        channel = post["platform"]
+        channel = "th_comment" if post["platform"] == "threads" else post["platform"]
         desc = (post.get("body") or "")[:1000]
         now_s = iso(now_kst())
         with self._conn() as c:
@@ -1191,13 +1194,14 @@ class Store:
                 c.execute(
                     """INSERT INTO social_posts (post_id, platform, url, title, body, author, author_url, thumbnail,
                                                  published_at, views, likes, comments, duration, is_short,
-                                                 queries, first_seen, last_seen)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                                 queries, first_seen, last_seen, media_type, has_replies)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         post.post_id, post.platform, post.url, post.title, post.body, post.author, post.author_url,
                         post.thumbnail, iso(post.published_at), post.views, post.likes, post.comments,
                         post.duration, _bool_int(post.is_short),
                         json.dumps([query], ensure_ascii=False), now_s, now_s,
+                        getattr(post, "media_type", "") or "", _bool_int(getattr(post, "has_replies", None)),
                     ),
                 )
                 return True
@@ -1209,11 +1213,13 @@ class Store:
                           body=CASE WHEN length(?) > length(body) THEN ? ELSE body END,
                           views=COALESCE(?, views), likes=COALESCE(?, likes), comments=COALESCE(?, comments),
                           duration=COALESCE(?, duration), is_short=COALESCE(?, is_short),
+                          has_replies=COALESCE(?, has_replies),
                           url=CASE WHEN ? THEN ? ELSE url END
                    WHERE post_id=?""",
                 (
                     now_s, json.dumps(queries[-20:], ensure_ascii=False), post.body, post.body,
                     post.views, post.likes, post.comments, post.duration, _bool_int(post.is_short),
+                    _bool_int(getattr(post, "has_replies", None)),
                     post.is_short is not None, post.url, post.post_id,
                 ),
             )
@@ -1223,15 +1229,16 @@ class Store:
         relevant = 0
         open_only = "status NOT IN ('answered','skipped')"  # 완료한 글은 그때의 제품 그대로 (classify 와 같음)
         with self._conn() as c:
+            cols = "post_id, title, body, topic_product"
             if post_ids is None:
-                rows = c.execute(f"SELECT post_id, title, body FROM social_posts WHERE {open_only}").fetchall()
+                rows = c.execute(f"SELECT {cols} FROM social_posts WHERE {open_only}").fetchall()
             else:
                 rows = []
                 ids = list(dict.fromkeys(post_ids))
                 for i in range(0, len(ids), 500):
                     chunk = ids[i : i + 500]
                     rows += c.execute(
-                        f"SELECT post_id, title, body FROM social_posts WHERE {open_only} "
+                        f"SELECT {cols} FROM social_posts WHERE {open_only} "
                         f"AND post_id IN ({','.join('?' * len(chunk))})",
                         chunk,
                     ).fetchall()
@@ -1242,19 +1249,29 @@ class Store:
                     title, _, body = body.partition("\n")
                 matches = matcher.classify(title, body)
                 best = matcher.best(matches)
-                if best:
+                # [쓰레드] 칸 주제로 찾은 글은 그 주제의 제품 (대표님이 직접 고른 주제가 우선)
+                product = r["topic_product"] or (best.product_id if best else None)
+                if product:
                     relevant += 1
                 c.execute(
                     "UPDATE social_posts SET product=?, score=?, categories=?, matches=? WHERE post_id=?",
                     (
-                        best.product_id if best else None,
+                        product,
                         best.score if best else (matches[0].score if matches else 0),
-                        json.dumps(best.categories if best else [], ensure_ascii=False),
+                        json.dumps(best.categories if best and best.product_id == product else [], ensure_ascii=False),
                         json.dumps([m.to_dict() for m in matches], ensure_ascii=False),
                         r["post_id"],
                     ),
                 )
         return relevant
+
+    def set_topic_product(self, post_ids: list[str], product: str) -> None:
+        """[쓰레드] 칸 주제로 찾은 글: 그 주제의 제품으로 묶는다 (재분류해도 유지)."""
+        with self._conn() as c:
+            c.executemany(
+                "UPDATE social_posts SET topic_product=? WHERE post_id=? AND status NOT IN ('answered','skipped')",
+                [(product, pid) for pid in dict.fromkeys(post_ids)],
+            )
 
     def get_social(self, post_id: str) -> dict | None:
         with self._conn() as c:
@@ -1542,6 +1559,10 @@ def _migrate(c: sqlite3.Connection) -> None:
     if social_cols and "is_short" not in social_cols:
         c.execute("ALTER TABLE social_posts ADD COLUMN duration INTEGER")
         c.execute("ALTER TABLE social_posts ADD COLUMN is_short INTEGER")
+    if social_cols and "topic_product" not in social_cols:
+        c.execute("ALTER TABLE social_posts ADD COLUMN media_type TEXT NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE social_posts ADD COLUMN has_replies INTEGER")
+        c.execute("ALTER TABLE social_posts ADD COLUMN topic_product TEXT")
 
 
 def _compact(s: str) -> str:
