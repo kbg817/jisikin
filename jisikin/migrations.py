@@ -456,6 +456,12 @@ def _support_categories(text: str, example_text: str) -> str | None:
 STORE_MIGRATIONS: dict[str, Callable[[Store], None]] = {"2026-10-sinui-split": _sinui_seeds}
 
 
+def _kin_age_30(text: str, example_text: str) -> str | None:
+    """지식iN 질문을 작성 후 14일 → 30일까지 할 일에 보이게. 14가 아닌 값으로 직접 바꿔 둔 경우는 그대로."""
+    new = re.sub(r"^(  max_age_days: *)14\b", r"\g<1>30", text, count=1, flags=re.M)
+    return None if new == text else new
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[str, str], str | None]]] = [
     ("2026-09-myeongun", "명운연구소 추가, 제품 순서 변경", _myeongun),
     ("2026-09-ai-sonnet", "AI 초안 모델 Sonnet 5.5 · 생각 깊이 low", _ai_sonnet),
@@ -476,6 +482,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[str, str], str | None]]] = [
     ("2026-10-calc-tools", "명연당·명운연구소 AI 초안이 명연당 계산(만세력·이름 판정)을 씀", _calc_tools),
     ("2026-10-myeongun-more", "명운연구소 지식iN 검색어·문장 패턴·출산택일 추가", _myeongun_more),
     ("2026-12-support-cats", "닥사렌·치디핏: 연고·피부과·변비처럼 흔한 단어 묶음은 보조 분류로 (혼자서는 0점)", _support_categories),
+    ("2026-12-kin-age-30", "지식iN 할 일 목록: 작성 14일 → 30일 지난 질문까지 보이게", _kin_age_30),
 ]
 
 
