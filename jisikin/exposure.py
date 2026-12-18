@@ -78,7 +78,7 @@ def check_exposure(
     s = cfg.settings
     summary = ExposureSummary()
     targets = all_targets(cfg, store)
-    hanja = store.hanja_due(s.hanja_per_run)
+    hanja = store.hanja_due(s.hanja_per_run, [p.id for p in cfg.products])  # 수집을 멈춘 제품 것은 빼고
     summary.keywords = len(targets)
     if not targets and not hanja:
         return summary

@@ -212,7 +212,7 @@ function myToday() {
 function renderStatus() {
   // 상단: 오늘 완료한 답변·댓글 (내가 얼마나 했는지 한눈에)
   const today = meta.answer_stats.reduce((a, s) => a + s.today, 0);  // 직원 화면이면 서버가 자기 것만 보내 줌
-  // 직원별 하루 목표 (예: 정소연 12/30) — 목표가 있는 직원은 오른쪽 칸에, 나머지(관리자 등)만 여기
+  // 직원별 하루 목표 (예: 김직원 12/30) — 목표가 있는 직원은 오른쪽 칸에, 나머지(관리자 등)만 여기
   const goals = meta.goals || [];
   const box = $("#goals");
   if (box) {
@@ -553,7 +553,8 @@ function kinRankSummary(items) {
 }
 
 function resultCardHtml(i) {
-  const p = productById(i.product);
+  // 수집을 멈춘 제품의 예전 작업도 제품 이름을 보여줌
+  const p = productById(i.product) || (meta.paused_products || []).find((x) => x.id === i.product);
   const yt = i.platform === "youtube";
   const pf = { kin: ["kin", "N"], youtube: ["yt", "▶"], threads: ["th", "@"], cafe: ["cf", "C"] }[i.platform];
   const by = meta.auth && i.status_by ? ` · ${esc(personName(i.status_by))}` : "";

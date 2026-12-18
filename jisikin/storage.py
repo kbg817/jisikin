@@ -325,18 +325,23 @@ class Store:
             )
 
     def classify(self, matcher: Matcher, doc_ids: list[str] | None = None) -> int:
-        """저장된 질문을 다시 분류한다. doc_ids 가 None 이면 전체. 관련 질문 수를 돌려준다."""
+        """저장된 질문을 다시 분류한다. doc_ids 가 None 이면 전체. 관련 질문 수를 돌려준다.
+
+        답변완료·건너뜀 글은 그때의 제품을 그대로 둔다 (제품 수집을 멈추거나 키워드를 바꿔도 작업 기록이 바뀌지 않게).
+        """
         relevant = 0
+        open_only = "status NOT IN ('answered','skipped')"
         with self._conn() as c:
             if doc_ids is None:
-                rows = c.execute("SELECT doc_id, title, snippet, body FROM questions").fetchall()
+                rows = c.execute(f"SELECT doc_id, title, snippet, body FROM questions WHERE {open_only}").fetchall()
             else:
                 rows = []
                 ids = list(dict.fromkeys(doc_ids))
                 for i in range(0, len(ids), 500):
                     chunk = ids[i : i + 500]
                     rows += c.execute(
-                        f"SELECT doc_id, title, snippet, body FROM questions WHERE doc_id IN ({','.join('?' * len(chunk))})",
+                        f"SELECT doc_id, title, snippet, body FROM questions WHERE {open_only} "
+                        f"AND doc_id IN ({','.join('?' * len(chunk))})",
                         chunk,
                     ).fetchall()
             for r in rows:
@@ -602,9 +607,26 @@ class Store:
         with self._conn() as c:
             return [dict(r) for r in c.execute(sql + " ORDER BY product, rowid", args)]
 
-    def hanja_count(self) -> int:
+    def hanja_count(self, products: list[str] | None = None) -> int:
+        """products 를 주면 그 제품들 것만 (수집을 멈춘 제품은 빼고 셀 때)."""
+        sql, args = "SELECT COUNT(*) FROM hanja_keywords", []
+        if products is not None:
+            sql += f" WHERE product IN ({','.join('?' * len(products))})"
+            args = list(products)
         with self._conn() as c:
-            return c.execute("SELECT COUNT(*) FROM hanja_keywords").fetchone()[0]
+            return c.execute(sql, args).fetchone()[0]
+
+    # ------------------------------------------------------------ 제품 수집 멈춤
+
+    def paused_products(self) -> list[str]:
+        return list(self.kv_get("paused_products", []) or [])
+
+    def set_product_paused(self, product: str, paused: bool) -> None:
+        def change(ids):
+            ids = [x for x in (ids or []) if x != product]
+            return ids + [product] if paused else ids
+
+        self.kv_update("paused_products", change, [])
 
     def delete_hanja_keywords(self, product: str, eum: str | None = None) -> int:
         sql, args = "DELETE FROM hanja_keywords WHERE product=?", [product]
@@ -614,27 +636,32 @@ class Store:
         with self._conn() as c:
             return c.execute(sql, args).rowcount
 
-    def hanja_due(self, limit: int) -> list[dict]:
-        """이번 상위노출 확인에서 검색할 한자 검색어.
+    def hanja_due(self, limit: int, products: list[str] | None = None) -> list[dict]:
+        """이번 상위노출 확인에서 검색할 한자 검색어 (products 를 주면 그 제품들 것만).
 
         절반까지는 지식iN 글이 나왔던 검색어(오래 전에 확인한 것부터) — 노출 순위를 새로 고침,
         나머지는 아직 확인 안 한 검색어 → 오래 전에 확인한 검색어 순 — 전체를 돌아가며 확인.
         """
-        if limit <= 0:
+        if limit <= 0 or products == []:
             return []
+        only, args = "", []
+        if products is not None:
+            only = f"AND product IN ({','.join('?' * len(products))})"
+            args = list(products)
         with self._conn() as c:
             live = [dict(r) for r in c.execute(
-                "SELECT * FROM hanja_keywords WHERE found > 0 ORDER BY checked_at, rowid LIMIT ?", (limit // 2,)
+                f"SELECT * FROM hanja_keywords WHERE found > 0 {only} ORDER BY checked_at, rowid LIMIT ?",
+                (*args, limit // 2),
             )]
             rest = [dict(r) for r in c.execute(
-                """SELECT * FROM hanja_keywords WHERE found IS NULL OR found = 0
-                   ORDER BY checked_at IS NOT NULL, checked_at, rowid LIMIT ?""",
-                (limit - len(live),),
+                f"""SELECT * FROM hanja_keywords WHERE (found IS NULL OR found = 0) {only}
+                    ORDER BY checked_at IS NOT NULL, checked_at, rowid LIMIT ?""",
+                (*args, limit - len(live)),
             )]
             if len(live) + len(rest) < limit:  # 확인할 새 검색어가 모자라면 노출 검색어를 더
                 more = [dict(r) for r in c.execute(
-                    "SELECT * FROM hanja_keywords WHERE found > 0 ORDER BY checked_at, rowid LIMIT ? OFFSET ?",
-                    (limit - len(live) - len(rest), len(live)),
+                    f"SELECT * FROM hanja_keywords WHERE found > 0 {only} ORDER BY checked_at, rowid LIMIT ? OFFSET ?",
+                    (*args, limit - len(live) - len(rest), len(live)),
                 )]
                 live += more
         return live + rest
@@ -1122,16 +1149,18 @@ class Store:
 
     def classify_social(self, matcher: Matcher, post_ids: list[str] | None = None) -> int:
         relevant = 0
+        open_only = "status NOT IN ('answered','skipped')"  # 완료한 글은 그때의 제품 그대로 (classify 와 같음)
         with self._conn() as c:
             if post_ids is None:
-                rows = c.execute("SELECT post_id, title, body FROM social_posts").fetchall()
+                rows = c.execute(f"SELECT post_id, title, body FROM social_posts WHERE {open_only}").fetchall()
             else:
                 rows = []
                 ids = list(dict.fromkeys(post_ids))
                 for i in range(0, len(ids), 500):
                     chunk = ids[i : i + 500]
                     rows += c.execute(
-                        f"SELECT post_id, title, body FROM social_posts WHERE post_id IN ({','.join('?' * len(chunk))})",
+                        f"SELECT post_id, title, body FROM social_posts WHERE {open_only} "
+                        f"AND post_id IN ({','.join('?' * len(chunk))})",
                         chunk,
                     ).fetchall()
             for r in rows:
