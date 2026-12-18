@@ -1358,7 +1358,24 @@ document.addEventListener("input", (ev) => {
   refreshBytes(card);
 });
 
+// 복사할 글을 메모장에서 옮긴 것처럼 깨끗하게: 서식 없는 글자만 + 눈에 안 보이는 글자 제거
+// (AI 글이나 다른 곳에서 붙여 온 글에 섞여 있는 폭 0 글자·특수 공백·방향 표시, 마크다운 굵은 글씨 ** 표시)
+const INVISIBLE_RE = /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g;
+const ODD_SPACE_RE = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g;
+function cleanText(text) {
+  return String(text || "")
+    .replace(/\r\n?|[\u2028\u2029\u0085]/g, "\n")
+    .replace(INVISIBLE_RE, "")
+    .replace(ODD_SPACE_RE, " ")
+    .replace(/\t/g, " ")
+    .replace(/\*\*(?=\S)([^*\n]+?)\*\*/g, "$1")
+    .replace(/[ ]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 async function copyText(text) {
+  text = cleanText(text);
   try {
     await navigator.clipboard.writeText(text);
   } catch (e) {
@@ -1472,11 +1489,11 @@ document.addEventListener("click", async (ev) => {
         await copyText(text);
       }
       if (act === "copy") {
-        toast(text.trim() ? "복사했어요" : "복사할 내용이 없어요");
+        toast(text.trim() ? "글자만 깨끗하게 복사했어요" : "복사할 내용이 없어요");
         return;
       }
       window.open(card.querySelector(".title").href, "_blank", "noopener");
-      toast(text.trim() ? `복사했어요. 새 창에 붙여넣고 등록한 뒤, 여기서 [${noun} 달았어요]를 눌러 주세요`
+      toast(text.trim() ? `글자만 깨끗하게 복사했어요. 새 창에 붙여넣고 등록한 뒤, 여기서 [${noun} 달았어요]를 눌러 주세요`
         : `새 창에서 ${noun}을 달고, 여기서 [${noun} 달았어요]를 눌러 주세요`);
       const q = itemById(card.dataset.id);
       if (q && q.status === "new") {
