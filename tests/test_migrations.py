@@ -351,3 +351,16 @@ def test_support_categories_marked_once_keeping_user_choice():
     kept = parse_config(_support_categories(mine, example))
     assert not next(c for c in kept.product("daksaren").categories if c.name == "병원·치료").support
     assert next(c for c in kept.product("daksaren").categories if c.name == "크림·관리법").support
+
+
+def test_kin_age_14_becomes_30_once_keeping_user_value():
+    from jisikin.migrations import _kin_age_30
+
+    example = EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8")
+    old = example.replace("  max_age_days: 30 ", "  max_age_days: 14 ")
+    assert old != example
+    new = _kin_age_30(old, example)
+    assert new == example and _kin_age_30(new, example) is None
+    assert parse_config(new).settings.max_age_days == 30
+    mine = example.replace("  max_age_days: 30 ", "  max_age_days: 7 ")
+    assert _kin_age_30(mine, example) is None  # 직접 바꿔 둔 값은 그대로
