@@ -139,6 +139,8 @@ class Settings:
     # 네이버 카페 글 (지식iN 과 같은 네이버 API 키 사용)
     cafe_interval_minutes: int = 30      # 몇 분마다 찾을지. 0 이면 끔
     cafe_results: int = 50               # 검색어당 글 수 (최대 100)
+    # 카페 검색 API 는 글 작성일을 주지 않아 '처음 찾은 시각'으로 센다. 이보다 오래 전에 찾은 글은 할 일에서 숨김
+    cafe_max_age_days: int = 3
     # 직원 1명의 하루 목표 (완료 수). 0 이면 그 항목은 표시 안 함
     goal_kin: int = 30                   # 지식iN 답변
     goal_cafe: int = 7                   # 네이버 카페 댓글
@@ -147,7 +149,13 @@ class Settings:
     track_check_hour: int = 6            # 매일 이 시각(한국 시간)에 내 답변·댓글이 보이는지 확인. -1 이면 끔
 
     def social_age_days(self, platform: str) -> int:
-        return self.youtube_max_age_days if platform == "youtube" else self.social_max_age_days
+        if platform == "youtube":
+            return self.youtube_max_age_days
+        return self.cafe_max_age_days if platform == "cafe" else self.social_max_age_days
+
+    def cafe_keep_days(self) -> int:
+        """완료 안 한 카페 글을 DB 에 남겨 두는 기간 (할 일에서 숨긴 뒤 조금 더 두고 지움)."""
+        return max(7, self.cafe_max_age_days * 2)
 
 
 @dataclass
@@ -280,6 +288,7 @@ def parse_config(text: str) -> AppConfig:
     settings.threads_results = max(1, min(settings.threads_results, 100))
     settings.cafe_interval_minutes = max(0, settings.cafe_interval_minutes)
     settings.cafe_results = max(1, min(settings.cafe_results, 100))
+    settings.cafe_max_age_days = max(1, min(settings.cafe_max_age_days, 30))
     for key in ("goal_kin", "goal_cafe", "goal_youtube"):
         setattr(settings, key, max(0, min(getattr(settings, key), 1000)))
     if not -1 <= settings.track_check_hour <= 23:

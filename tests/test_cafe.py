@@ -143,3 +143,30 @@ def test_cafe_post_with_slash_in_id_routes(tmp_path):
     r = client.post(f"/api/social/{pid}/status", json={"status": "answered", "draft": "좋은 이름 지으세요"}, headers=H)
     assert r.get_json() == {"ok": True}
     assert state.store.get_social("cafe:sajupuli/12345")["status"] == "answered"
+
+
+def test_cafe_todo_counts_by_first_seen_and_purge():
+    """카페 글은 작성일이 없어 처음 찾은 시각으로: 3일 지난 글은 할 일에서 숨기고, 7일 지난 미완료 글은 지운다."""
+    from datetime import timedelta
+
+    from jisikin.config import parse_config
+    from jisikin.social import social_matcher
+    from jisikin.storage import now_kst
+
+    cfg = parse_config(EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8"))
+    assert cfg.settings.social_age_days("cafe") == 3 and cfg.settings.cafe_keep_days() == 7
+    store = Store(":memory:")
+    now = now_kst()
+    for n, days in [(1, 0), (2, 2), (3, 5), (4, 10), (5, 10)]:
+        item = dict(ITEM, link=f"https://cafe.naver.com/sajupuli/{n}")
+        store.upsert_social(to_post(item), "작명", now=now - timedelta(days=days))
+    store.classify_social(social_matcher(cfg))
+    store.set_social_status("cafe:sajupuli/5", "answered")
+    ages = {pf: cfg.settings.social_age_days(pf) for pf in ("youtube", "threads", "cafe")}
+    counts = store.social_counts(ages)["cafe"]
+    assert sum(p["total"] for p in counts.values()) == 2  # 오늘·2일 전에 찾은 글만
+    listed = store.list_social("cafe", max_age_days=3)
+    assert [r["post_id"] for r in listed] == ["cafe:sajupuli/1", "cafe:sajupuli/2"]
+
+    assert store.purge_cafe(cfg.settings.cafe_keep_days()) == 1  # 10일 전 미완료 글만 (완료한 글은 남김)
+    assert store.get_social("cafe:sajupuli/4") is None and store.get_social("cafe:sajupuli/5")["status"] == "answered"

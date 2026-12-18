@@ -104,6 +104,7 @@ def collect_cafe(
         store.classify_social(social_matcher(cfg), touched)
         summary.new_total = len(new_ids)
         summary.new_relevant = sum(1 for pid in new_ids if (store.get_social(pid) or {}).get("product"))
+        store.purge_cafe(cfg.settings.cafe_keep_days())
     finally:
         summary.seconds = time.monotonic() - started
         store.finish_run(

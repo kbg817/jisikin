@@ -1260,12 +1260,14 @@ class Store:
             where.append("status=?")
             args.append(status)
         if max_age_days and status == "todo":
-            where.append("(published_at IS NULL OR published_at >= ?)")
+            # 작성일이 없으면(카페) 처음 찾은 시각으로
+            where.append("COALESCE(published_at, first_seen) >= ?")
             args.append(iso(now - timedelta(days=max_age_days)))
         if query:
             where.append("(title LIKE ? OR body LIKE ? OR author LIKE ?)")
             args += [f"%{query}%"] * 3
-        sql = "SELECT * FROM social_posts WHERE " + " AND ".join(where) + " ORDER BY published_at DESC LIMIT 2000"
+        sql = ("SELECT * FROM social_posts WHERE " + " AND ".join(where)
+               + " ORDER BY COALESCE(published_at, first_seen) DESC LIMIT 2000")
         with self._conn() as c:
             rows = [_row_to_dict(r, ("queries", "categories", "matches")) for r in c.execute(sql, args).fetchall()]
         for r in rows:
@@ -1283,20 +1285,26 @@ class Store:
 
         max_age_days 는 모든 플랫폼 공통 일수 또는 {platform: 일수}."""
         now = now or now_kst()
-        sql = "SELECT platform, product, categories, status, published_at FROM social_posts WHERE product IS NOT NULL AND status IN ('new','opened')"
         ages = max_age_days if isinstance(max_age_days, dict) else {}
         out: dict[str, dict] = {"youtube": {}, "threads": {}}
         with self._conn() as c:
-            for r in c.execute(sql):
-                days = ages.get(r["platform"]) if ages else max_age_days
-                if days and r["published_at"] and r["published_at"] < iso(now - timedelta(days=days)):
-                    continue
-                p = out.setdefault(r["platform"], {}).setdefault(r["product"], {"total": 0, "new": 0, "categories": {}})
-                p["total"] += 1
-                if r["status"] == "new":
-                    p["new"] += 1
-                for cat in json.loads(r["categories"] or "[]"):
-                    p["categories"][cat] = p["categories"].get(cat, 0) + 1
+            platforms = [r[0] for r in c.execute("SELECT DISTINCT platform FROM social_posts")]
+            for platform in platforms:
+                days = ages.get(platform) if ages else max_age_days
+                # 글마다 세지 않고 DB 에서 묶어서 센다 (카페 글이 많아도 화면이 느려지지 않게)
+                sql = """SELECT product, status, categories, COUNT(*) AS n FROM social_posts
+                         WHERE platform=? AND product IS NOT NULL AND status IN ('new','opened')"""
+                args: list = [platform]
+                if days:
+                    sql += " AND COALESCE(published_at, first_seen) >= ?"  # 작성일이 없으면(카페) 처음 찾은 시각
+                    args.append(iso(now - timedelta(days=days)))
+                for r in c.execute(sql + " GROUP BY product, status, categories", args):
+                    p = out.setdefault(platform, {}).setdefault(r["product"], {"total": 0, "new": 0, "categories": {}})
+                    p["total"] += r["n"]
+                    if r["status"] == "new":
+                        p["new"] += r["n"]
+                    for cat in json.loads(r["categories"] or "[]"):
+                        p["categories"][cat] = p["categories"].get(cat, 0) + r["n"]
         return out
 
     # ------------------------------------------------------------ 작업 결과 (노출 확인)
@@ -1350,6 +1358,14 @@ class Store:
                 """DELETE FROM answer_checks WHERE checked_at < ?
                    AND id NOT IN (SELECT MAX(id) FROM answer_checks GROUP BY item_id)""",
                 (old,),
+            ).rowcount
+
+    def purge_cafe(self, keep_days: int, now: datetime | None = None) -> int:
+        """완료 안 한 카페 글 중 keep_days 보다 오래 전에 찾은 글을 지운다 (카페는 30분마다 수백 개씩 쌓임)."""
+        old = iso((now or now_kst()) - timedelta(days=keep_days))
+        with self._conn() as c:
+            return c.execute(
+                "DELETE FROM social_posts WHERE platform='cafe' AND status<>'answered' AND first_seen < ?", (old,)
             ).rowcount
 
     def purge_social(self, keep_days: int, now: datetime | None = None) -> int:
@@ -1503,7 +1519,7 @@ def priority(q: dict, now: datetime) -> float:
 def social_priority(post: dict, now: datetime) -> float:
     """추천순: 관련도 + 최근 글일수록 + (유튜브) 조회수가 많을수록 댓글이 많이 읽힌다."""
     p = float(post.get("score") or 0)
-    published = from_iso(post.get("published_at"))
+    published = from_iso(post.get("published_at") or post.get("first_seen"))  # 카페는 작성일이 없어 처음 찾은 시각
     if published:
         age_h = (now - published).total_seconds() / 3600
         if age_h < 6:
