@@ -68,6 +68,10 @@ class AppState:
         self._pending_keywords: list[str] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # 오래된 카페 글을 먼저 정리 (쌓여 있으면 아래 재분류·화면이 느려짐)
+        purged = self.store.purge_cafe(self.cfg.settings.cafe_keep_days())
+        if purged:
+            self.log(f"오래된 카페 글 {purged:,}개 정리 ({self.cfg.settings.cafe_keep_days()}일 전에 찾은 미완료 글)")
         # 설정이 바뀌었을 수 있으니 시작할 때 한 번 전체 재분류
         self.store.classify(Matcher(self.cfg.products))
         self.store.classify_social(social_matcher(self.cfg))
