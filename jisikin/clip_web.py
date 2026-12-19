@@ -469,6 +469,8 @@ def register(app, state, require_api_header, admin_required, people) -> None:
             "month": month_stats(store),
             "krw": state.krw_per_usd,
             "next_at": iso(state.next_clip_at),
+            "search_sorts": [clip.SORTS[k] for k in clip.search_sorts(clip.settings(store)["sort"])],
+            "word_stats": clip.word_stats(store),
         }
 
     @app.get("/api/clip/settings")

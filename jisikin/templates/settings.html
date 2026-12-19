@@ -272,7 +272,7 @@
       {% for r in runs %}
       <tr>
         <td>{{ r.started_at[5:16].replace("T", " ") }}</td>
-        <td>{{ "상위노출" if r.mode == "exposure" else "유튜브·쓰레드" if r.mode == "social" else "카페" if r.mode == "cafe" else "작업 결과 확인" if r.mode == "track" else "새 질문" }}</td>
+        <td>{{ {"exposure": "상위노출", "social": "유튜브·쓰레드", "cafe": "카페", "track": "작업 결과 확인", "threads": "쓰레드 칸", "clip": "네이버 클립"}.get(r.mode, "새 질문") }}</td>
         <td class="num">{{ r.new_total }}</td>
         <td class="num">{{ r.fetched if r.mode == "exposure" else r.new_relevant }}</td>
         <td>{{ r.details }}</td>

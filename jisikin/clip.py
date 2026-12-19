@@ -34,7 +34,8 @@ MOBILE_CLIP_URL = "https://m.naver.com/shorts/?serviceType=CLIP&mediaType=VOD&se
 
 SORTS = {"rel": "관련도순", "new": "최신순", "views": "조회수순"}
 PERIODS = {1: "1일 안", 7: "7일 안", 30: "한 달 안"}
-PER_KEYWORD = {10: "검색어마다 10개", 24: "검색어마다 24개"}  # 네이버 클립 검색 한 화면이 24개
+# 네이버 클립 검색 한 화면이 24개라서, 검색어마다 두 가지 정렬로 두 번 찾는다 (search_sorts)
+PER_KEYWORD = {10: "검색 한 번에 10개", 24: "검색 한 번에 24개 (전부)"}
 TIMES = {
     "am_pm": ([9, 15], "오전·오후 한 번씩"),
     "am": ([9], "하루 한 번 (오전)"),
@@ -618,12 +619,13 @@ def card_post(card: ClipCard) -> SocialPost:
 
 def _remember(store: Store, pid: str, product: str, keyword: str, rank: int, now_s: str) -> None:
     with store._conn() as c:
-        row = c.execute("SELECT rank FROM clip_found WHERE post_id=?", (pid,)).fetchone()
+        row = c.execute("SELECT keyword, rank FROM clip_found WHERE post_id=?", (pid,)).fetchone()
         if row is None:
             c.execute("INSERT INTO clip_found (post_id, product, keyword, rank, found_at) VALUES (?,?,?,?,?)",
                       (pid, product, keyword, rank, now_s))
-        else:
-            c.execute("UPDATE clip_found SET rank=? WHERE post_id=?", (rank, pid))
+        elif row["keyword"] == keyword or rank < (row["rank"] or 999):
+            # 검색어와 순위는 같이 바꾼다 ('치질' 검색 3위처럼 보여 주므로). 더 높은 순위로 찾은 검색어가 남음
+            c.execute("UPDATE clip_found SET keyword=?, rank=? WHERE post_id=?", (keyword, rank, pid))
         # 처음 찾은 제품으로 묶는다 (재분류해도 유지). 완료한 영상은 그대로.
         c.execute("""UPDATE social_posts SET topic_product=? WHERE post_id=? AND topic_product IS NULL
                      AND status NOT IN ('answered','skipped')""", (product, pid))
@@ -649,39 +651,66 @@ def clip_products(cfg, store: Store) -> list[dict]:
     return threads_hub.all_products(cfg, store)
 
 
+def search_sorts(sort: str) -> list[str]:
+    """검색어마다 찾는 정렬 두 가지: 고른 정렬 + 최신순 (최신순을 골랐으면 + 관련도순)."""
+    sort = sort if sort in SORTS else "rel"
+    return [sort, "rel" if sort == "new" else "new"]
+
+
+WORD_STATS_KEY = "clip_word_stats"
+
+
+def word_stats(store: Store) -> dict:
+    """지난번 찾기에서 검색어마다 찾은 영상 수: {"at": 시각, "products": {제품: [{word, found, fresh, error}]}}."""
+    return store.kv_get(WORD_STATS_KEY) or {"at": None, "products": {}}
+
+
 def collect_clips(cfg, store: Store, log: Callable[[str], None] = print, session: requests.Session | None = None,
                   now: datetime | None = None, delay: float | None = None) -> ClipSummary:
     setup(store)
     s = _session(session)
     delay = REQUEST_DELAY if delay is None else delay
     st = settings(store)
+    sorts = search_sorts(st["sort"])
     out = ClipSummary()
     touched: list[str] = []
     new_ids: list[str] = []
+    stats: dict[str, list[dict]] = {}
     for p in clip_products(cfg, store):
         words = search_words(cfg, store, p["id"])
         if not words:
             continue
         exclude = product_keywords(store, p["id"])["exclude"]
+        product_seen: set[str] = set()  # 이 제품의 앞 검색어에서 이미 나온 영상
+        stats[p["id"]] = []
         for word, _src in words:
-            try:
-                cards = search_clips(word, st["sort"], st["days"], session=s, now=now)
-            except ClipError as e:
-                out.errors.append(f"{p['name']} '{word}': {e}")
-                log(f"  ! 클립 '{word}' 검색 실패: {e}")
-                continue
-            finally:
-                if delay:
-                    time.sleep(delay)
-            out.searches += 1
-            now_s = iso(now_kst())
-            rank = 0
-            for card in cards:
-                if excluded(card.text, exclude):
+            cards: list[ClipCard] = []
+            got: set[str] = set()
+            failed: list[str] = []
+            for so in sorts:
+                try:
+                    found = search_clips(word, so, st["days"], session=s, now=now)
+                except ClipError as e:
+                    failed.append(str(e))
+                    out.errors.append(f"{p['name']} '{word}' ({SORTS[so]}): {e}")
+                    log(f"  ! 클립 '{word}' ({SORTS[so]}) 검색 실패: {e}")
                     continue
-                rank += 1
-                if rank > st["per_keyword"]:
-                    break
+                finally:
+                    if delay:
+                        time.sleep(delay)
+                out.searches += 1
+                n = 0
+                for card in found:
+                    if excluded(card.text, exclude):
+                        continue
+                    n += 1
+                    if n > st["per_keyword"]:
+                        break
+                    if card.media_id not in got:  # 두 정렬에 같이 나온 영상은 한 번만
+                        got.add(card.media_id)
+                        cards.append(card)
+            now_s = iso(now_kst())
+            for rank, card in enumerate(cards, 1):  # 고른 정렬 결과가 앞, 그다음 최신순에서 더 나온 영상
                 post = card_post(card)
                 out.found += 1
                 if store.upsert_social(post, word, now=now):
@@ -689,6 +718,12 @@ def collect_clips(cfg, store: Store, log: Callable[[str], None] = print, session
                     new_ids.append(card.media_id)
                 _remember(store, post.post_id, p["id"], word, rank, now_s)
                 touched.append(post.post_id)
+            fresh = len(got - product_seen)
+            product_seen |= got
+            stats[p["id"]].append({"word": word, "found": len(cards), "fresh": fresh,
+                                   "error": failed[0] if len(failed) == len(sorts) else ""})
+    if stats:
+        store.kv_set(WORD_STATS_KEY, {"at": iso(now or now_kst()), "products": stats})
     # 새 영상은 카드 정보로 제목·설명·올린 시각·댓글 수를 정확하게
     for mid in list(dict.fromkeys(new_ids))[:NEW_INFO_PER_RUN]:
         try:
