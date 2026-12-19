@@ -5,3 +5,5 @@ Flask>=3.0
 waitress>=3.0
 # AI 답변 초안 · 검색어 추천 (선택)
 anthropic>=1.9
+# 네이버 클립: 영상에서 장면 사진 뽑기 (ffmpeg 이 들어 있음)
+imageio-ffmpeg>=0.5

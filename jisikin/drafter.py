@@ -28,7 +28,8 @@ PRICES = {
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
-USAGE_KINDS = {"draft": "답변 초안", "social": "댓글 초안", "keywords": "검색어 추천", "threads": "쓰레드 칸"}
+USAGE_KINDS = {"draft": "답변 초안", "social": "댓글 초안", "keywords": "검색어 추천", "threads": "쓰레드 칸",
+               "clip_watch": "네이버 클립 (영상 보기)", "clip_rewrite": "네이버 클립 (다시 쓰기)"}
 
 MAX_EXAMPLES = 20           # 제품·채널마다 AI 초안에 넣을 모범 답변 수 (질문 유형별로 골고루 넣을 수 있게)
 EXAMPLE_ANSWER_CHARS = 1500
@@ -567,17 +568,19 @@ def monthly_usage(store: Store, month: str) -> dict:
 def ask_claude(
     cfg: AppConfig,
     system: str,
-    user: str,
+    user: str | list[dict],
     effort: str | None = None,
     store: Store | None = None,
     kind: str = "draft",
     tools: list[dict] | None = None,
+    usage_out: list | None = None,
 ) -> str:
     """Claude 에 물어보고 답의 텍스트를 돌려준다. 실패하면 DraftError.
 
     system 은 제품이 같으면 매번 같으므로 캐시해 두고(5분), 이어서 만드는 초안은 싸게 읽는다.
+    user 는 글자 또는 내용 묶음(사진 + 글자, 네이버 클립 장면).
     tools 를 주면 Claude 가 부른 계산 도구(calc.run_tool)를 실행해 결과를 돌려주고 이어서 쓰게 한다.
-    store 를 주면 사용량(토큰·추정 금액)을 기록한다.
+    store 를 주면 사용량(토큰·추정 금액)을 기록한다. usage_out 을 주면 응답마다 추정 금액(USD)을 넣어 준다.
     """
     ok, reason = ai_status()
     if not ok:
@@ -621,9 +624,12 @@ def ask_claude(
         except anthropic.APIConnectionError as e:
             raise DraftError("Claude API 에 연결할 수 없습니다. 인터넷 연결을 확인하세요.") from e
 
+        served = getattr(response, "model", None)
+        served = served if served in PRICES else model
         if store is not None:
-            served = getattr(response, "model", None)
-            record_usage(store, kind, served if served in PRICES else model, getattr(response, "usage", None))
+            record_usage(store, kind, served, getattr(response, "usage", None))
+        if usage_out is not None:
+            usage_out.append(usage_cost(served, getattr(response, "usage", None)))
         if response.stop_reason == "refusal":
             raise DraftError("AI 가 이 요청을 거절했습니다. 직접 작성해 주세요.")
 
