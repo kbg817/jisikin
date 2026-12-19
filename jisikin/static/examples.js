@@ -12,11 +12,12 @@ const WORDS = {
   th_post: { q: "참고한 글", a: "새 글", done: "깨끗하게 복사하기", where: "쓰레드" },
   th_comment: { q: "남의 글", a: "댓글", done: "댓글 달았어요", where: "쓰레드" },
   th_reply: { q: "받은 답글", a: "답글", done: "바로 답하기 / 복사만", where: "쓰레드" },
+  clip_comment: { q: "클립 영상", a: "댓글", done: "댓글 달았어요", where: "네이버 클립" },
 };
 // 쓰레드는 한 탭 안에서 새 글 · 남의 글 댓글 · 내 글 답글로 나눔
 const TH = [["th_post", "새 글 (바꿔 쓰기)"], ["th_comment", "남의 글 댓글"], ["th_reply", "내 글 답글"]];
 const isTh = (c) => c.startsWith("th_");
-const visibleProducts = () => data.products.filter((p) => isTh(channel) || !p.threads_only);
+const visibleProducts = () => data.products.filter((p) => isTh(channel) || channel === "clip_comment" || !p.threads_only);
 const W = () => WORDS[channel];
 // AI 지시문: 저장 안 한 글 (제품·채널을 바꿔도 남아 있게) {"kin:sinui": "..."}
 const unsaved = {};
@@ -28,6 +29,7 @@ const PROMPT_EXAMPLE = {
   th_post: "예)\n- 첫 줄은 엄마들이 '우리 애도?' 할 상황 한 줄로.\n- 제품 이야기는 끝에서 한 문장만, 광고 말투 없이.\n- 짧은 문단 4~6줄, 물음으로 끝내기.",
   th_comment: "예)\n- 글쓴이 고민에 먼저 공감 한두 문장.\n- 우리 집도 그랬다는 식으로 제품을 자연스럽게.\n- 끝 줄은 '파파로운 한우칩 한번 드셔 보세요 · 프로필에 있어요'.",
   th_reply: "예)\n- 물어본 것에 바로 답하기.\n- 모르는 건 지어내지 말고 [ ] 칸으로 비워 두기.\n- 사려는 질문이면 '프로필에 있어요'로 안내.",
+  clip_comment: "예)\n- 영상에서 본 장면이나 자막 한 가지를 콕 집어 반응한다.\n- 내 경험처럼 한 문장, 제품 이름은 꼭 필요할 때만.\n- 2~3문장, 링크·가격은 쓰지 않는다.\n(비워 두면 유튜브 댓글 지시문을 따라요)",
 };
 const promptKey = () => `${channel}:${current}`;
 
@@ -186,7 +188,7 @@ function render() {
   $("#ex-channels").innerHTML = data.channels.filter((c) => !isTh(c.id)).map((c) => {
     const n = data.items.filter((x) => x.channel === c.id && x.starred).length;
     return `<button type="button" data-channel="${esc(c.id)}" class="${c.id === channel ? "on" : ""}" aria-selected="${c.id === channel}">
-      <span class="pf ${({ kin: "kin", cafe: "cf" })[c.id] || "yt"} mini">${({ kin: "N", cafe: "C" })[c.id] || "▶"}</span>${esc(c.name)} <span class="muted">⭐ ${n}</span></button>`;
+      <span class="pf ${({ kin: "kin", cafe: "cf", clip_comment: "cl" })[c.id] || "yt"} mini">${({ kin: "N", cafe: "C", clip_comment: "▶" })[c.id] || "▶"}</span>${esc(c.name)} <span class="muted">⭐ ${n}</span></button>`;
   }).join("") + (() => {
     const n = data.items.filter((x) => isTh(x.channel) && x.starred).length;
     const on = isTh(channel);
@@ -212,6 +214,7 @@ function render() {
     th_post: "반응 좋았던 우리 쓰레드 글을 붙여넣으세요",
     th_comment: "반응 좋았던 우리 쓰레드 댓글을 붙여넣으세요",
     th_reply: "손님이 좋아했던 우리 답을 붙여넣으세요",
+    clip_comment: "반응 좋았던 우리 클립 댓글을 붙여넣으세요",
   }[channel] || "반응이 좋았던 우리 댓글(좋아요·답글이 많이 달린 것 등)을 붙여넣으세요";
   const restTitle = isTh(channel)
     ? { th_post: "고쳐서 복사한 글", th_comment: "단 댓글", th_reply: "보낸 답" }[channel]

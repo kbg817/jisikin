@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}네이버 클립 - 답변·댓글 센터{% endblock %}
+{% block body_class %}cl-page{% endblock %}
+{% block body %}
+<header class="th-head">
+  <div class="ph-text">
+    <h1>네이버 클립</h1>
+    <p>등록한 검색어로 찾은 클립 영상을 AI가 보고, 영상 내용에 맞는 댓글 초안을 써 둬요.</p>
+  </div>
+  <div class="th-quota cl-stats" id="cl-stats"></div>
+</header>
+<div class="pills" id="cl-pills"></div>
+<div id="cl-notice"></div>
+<div class="split" id="cl-split">
+  <div class="list" id="cl-list"><div class="loading">불러오는 중…</div></div>
+  <div class="work" id="cl-work"></div>
+</div>
+<dialog class="th-dialog cl-dialog" id="cl-dialog" aria-labelledby="cl-dialog-title"></dialog>
+<div class="toast" id="toast"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='clip.js') }}"></script>{% endblock %}

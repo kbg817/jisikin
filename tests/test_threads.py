@@ -375,7 +375,7 @@ def test_topic_popular_rewrite_and_example_flow(web, monkeypatch):
     assert r.get_json()["example"]
     ex = client.get("/api/examples").get_json()
     th_prod = next(p for p in ex["products"] if p["id"] == "paparoun")
-    assert th_prod["threads_only"] and set(th_prod["prompts"]) == {"th_post", "th_comment", "th_reply"}
+    assert th_prod["threads_only"] and set(th_prod["prompts"]) == {"th_post", "th_comment", "th_reply", "clip_comment"}
     cand = [x for x in ex["items"] if x["channel"] == "th_post"]
     assert cand[0]["answer"] == "제가 고친 글이에요 한우칩 최고" and cand[0]["edited"] and not cand[0]["starred"]
 

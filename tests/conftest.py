@@ -23,6 +23,16 @@ def _no_real_keys(monkeypatch):
         "YOUTUBE_API_KEY", "THREADS_ACCESS_TOKEN", "MYD_CALC_KEY", "MYD_CALC_URL",
     ):
         monkeypatch.delenv(key, raising=False)
-    from jisikin import naver
+    from jisikin import clip, naver
 
     naver._provider_cache.clear()  # 키 발급처 자동 판별 기록은 테스트마다 새로
+    # 네이버 클립: 테스트가 실제 네이버에 묻지 않게 (세션을 따로 넘긴 테스트만 그 세션을 씀)
+    monkeypatch.setattr(clip, "_session", lambda s: s or _NoNet())
+    monkeypatch.setattr(clip, "REQUEST_DELAY", 0)
+
+
+class _NoNet:
+    def get(self, *a, **kw):
+        import requests
+
+        raise requests.ConnectionError("테스트에서는 네트워크를 쓰지 않아요")

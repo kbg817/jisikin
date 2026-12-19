@@ -23,7 +23,7 @@ from .config import AppConfig, ConfigError
 from .diagnose import run_diagnostics
 from .calc import CalcUnavailable, calc_status
 from .drafter import MAX_EXAMPLES, USAGE_KINDS, DraftError, ai_status, generate_draft_with_calc, generate_social_draft, monthly_usage
-from . import threads_ai, threads_hub, threads_web
+from . import clip, clip_ai, clip_web, threads_ai, threads_hub, threads_web
 from .exposure import all_targets, check_exposure
 from . import hanja as hanja_mod
 from .keywords import SOURCE_LABELS, due_products, ensure_default_seeds, generate_for_product, save_seed_settings, seed_settings
@@ -37,7 +37,8 @@ from .tracker import check_answers
 from .storage import STATUSES, TODO_STATUSES, ApiBudget, Store, from_iso, iso, now_kst, priority
 
 API_DAILY_LIMIT = 25000
-EXAMPLE_CHANNELS = {"kin": "지식iN 답변", "youtube": "유튜브 댓글", "cafe": "카페 댓글", **threads_ai.TH_CHANNELS}  # AI 초안 예시는 채널별로 따로
+EXAMPLE_CHANNELS = {"kin": "지식iN 답변", "youtube": "유튜브 댓글", "cafe": "카페 댓글", **threads_ai.TH_CHANNELS,
+                    clip_ai.CHANNEL: clip_ai.CHANNEL_LABEL}  # AI 초안 예시는 채널별로 따로
 THREADS_INTERVAL_MINUTES = 60  # [쓰레드] 칸: 내 글·답글·인기 글·댓글 달 글을 매시간
 MAX_PROMPT_CHARS = 5000  # [답변 예시] AI 지시문 최대 길이
 KRW_PER_USD = 1400  # 화면에 원화로 대략 보여줄 때만 쓰는 환율
@@ -65,6 +66,11 @@ class AppState:
         self.next_track_at: datetime | None = None
         self.next_threads_at: datetime | None = None
         self._force_threads = False
+        self.next_clip_at: datetime | None = None
+        self._force_clip = False
+        self.krw_per_usd = KRW_PER_USD
+        clip.setup(self.store)
+        self.clip_watcher = clip_web.Watcher(self)
         self._publish_wake = threading.Event()
         threads_hub.setup(self.store)
         self._run_lock = threading.Lock()
@@ -217,6 +223,26 @@ class AppState:
             return summary
         return self._run("threads", "쓰레드 칸", job)
 
+    # --- [네이버 클립] 칸
+    def clip_has_words(self) -> bool:
+        return any(clip.search_words(self.cfg, self.store, p["id"]) for p in clip.clip_products(self.cfg, self.store))
+
+    def run_clip(self):
+        def job():
+            run_id = self.store.start_run("clip")
+            summary = clip.collect_clips(self.cfg, self.store, log=self.log)
+            self.store.finish_run(run_id, queries=summary.searches, fetched=summary.found, new_total=summary.new,
+                                  new_relevant=summary.new, errors=summary.errors[:20])
+            clip.purge(self.store)
+            return summary
+        res = self._run("clip", "네이버 클립 찾기", job)
+        if res is not None:
+            self.clip_watcher.prewatch()  # [새 영상을 미리 보기] 설정이면 뒤에서 AI 가 봐 둔다
+        return res
+
+    def wake(self) -> None:
+        self._wake.set()
+
     def wake_publisher(self) -> None:
         self._publish_wake.set()
 
@@ -290,6 +316,8 @@ class AppState:
                 self._force_track = True
             elif kind == "threads":
                 self._force_threads = True
+            elif kind == "clip":
+                self._force_clip = True
             else:
                 self._force = True
             self._wake.set()
@@ -300,7 +328,7 @@ class AppState:
             target, args = self.run_keywords, (product,)
         else:
             runners = {"exposure": self.run_exposure, "social": self.run_social, "track": self.run_track, "cafe": self.run_cafe,
-                       "threads": self.run_threads}
+                       "threads": self.run_threads, "clip": self.run_clip}
             target, args = runners.get(kind, self.run_collection), ()
         threading.Thread(target=target, args=args, daemon=True).start()
         return True
@@ -323,7 +351,7 @@ class AppState:
                 self.log("스케줄러 오류:\n" + traceback.format_exc())
             wait = 60.0
             for t in (self.next_run_at, self.next_exposure_at, self.next_social_at, self.next_track_at, self.next_cafe_at,
-                      self.next_threads_at):
+                      self.next_threads_at, self.next_clip_at):
                 if t:
                     wait = min(wait, (t - now_kst()).total_seconds())
             self._wake.wait(timeout=max(1.0, wait))
@@ -419,6 +447,15 @@ class AppState:
             self.next_threads_at = now_kst() + timedelta(minutes=THREADS_INTERVAL_MINUTES) if has_token else None
         elif not has_token:
             self.next_threads_at = None
+
+        # 8) [네이버 클립] 칸 (설정한 시각에, 클립 검색어가 있을 때)
+        has_words = self.clip_has_words()
+        self.next_clip_at = clip.next_collect_time(self.store) if has_words else None
+        if self._force_clip or (self.next_clip_at and now_kst() >= self.next_clip_at):
+            self._force_clip = False
+            if has_words:
+                self.run_clip()
+            self.next_clip_at = clip.next_collect_time(self.store) if has_words else None
 
 
 def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
@@ -526,6 +563,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         ]
 
     threads_web.register(app, state, require_api_header, admin_required, people)  # [쓰레드] 칸
+    clip_web.register(app, state, require_api_header, admin_required, people)  # [네이버 클립] 칸
 
     # ------------------------------------------------------------ 로그인
 
@@ -649,7 +687,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     def api_meta():
         cfg = state.cfg
         ok, reason = ai_status()
-        runs = state.store.recent_runs(1, exclude_mode=("exposure", "social", "track", "cafe"))
+        runs = state.store.recent_runs(1, exclude_mode=("exposure", "social", "track", "cafe", "threads", "clip"))
         social_runs = state.store.recent_runs(1, mode="social")
         exp_runs = state.store.recent_runs(1, mode="exposure")
         cafe_runs = state.store.recent_runs(1, mode="cafe")
@@ -697,7 +735,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             },
             social={
                 "platforms": social_status(),
-                "counts": state.store.social_counts({pf: cfg.settings.social_age_days(pf) for pf in ("youtube", "threads", "cafe")}),
+                "counts": state.store.social_counts({**{pf: cfg.settings.social_age_days(pf) for pf in ("youtube", "threads", "cafe")},
+                                                     "clip": clip.settings(state.store)["days"]}),
                 "interval_hours": state.social_interval_hours(),
                 "next_at": iso(state.next_social_at),
                 "last_run": social_runs[0] if social_runs else None,
@@ -1187,7 +1226,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         쓰레드 칸 채널(th_*)은 설정 파일에 칸이 없어 [답변 예시]에서 저장한 것만 쓴다."""
         out = {}
         fields = {} if threads_only else config_mod.PROMPT_FIELDS
-        for ch in [*fields, *threads_ai.TH_CHANNELS]:
+        for ch in [*fields, *threads_ai.TH_CHANNELS, clip_ai.CHANNEL]:
             saved = state.store.get_prompt(ch, p["id"] if threads_only else p.id)
             text = getattr(p, fields[ch]) if ch in fields else (saved or {}).get("text", "")
             out[ch] = {
@@ -1213,14 +1252,15 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         th_product = None if product else next((p for p in threads_hub.threads_products(state.store) if p["id"] == pid), None)
         if not product and not th_product:
             return jsonify(error="제품을 찾을 수 없습니다"), 404
-        if channel not in config_mod.PROMPT_FIELDS and channel not in threads_ai.TH_CHANNELS:
+        saved_only = (*threads_ai.TH_CHANNELS, clip_ai.CHANNEL)  # 설정 파일에 칸이 없어 화면에서 저장한 것만 쓰는 채널
+        if channel not in config_mod.PROMPT_FIELDS and channel not in saved_only:
             return jsonify(error="잘못된 요청"), 400
-        if th_product and channel not in threads_ai.TH_CHANNELS:
+        if th_product and channel not in saved_only:
             return jsonify(error="잘못된 요청"), 400
         text = str(data.get("text") or "").replace("\r\n", "\n").strip()
         if len(text) > MAX_PROMPT_CHARS:
             return jsonify(error=f"지시문은 {MAX_PROMPT_CHARS:,}자까지 넣을 수 있어요"), 400
-        if channel in threads_ai.TH_CHANNELS:
+        if channel in saved_only:
             prev = (state.store.get_prompt(channel, pid) or {}).get("text", "")
         else:
             prev = getattr(product, config_mod.PROMPT_FIELDS[channel])

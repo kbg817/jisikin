@@ -808,12 +808,12 @@ class Store:
             ).lastrowid
 
     def capture_final_comment(self, post_id: str, product: str, by: str = "") -> int | None:
-        """댓글완료한 유튜브 영상·카페 글·쓰레드 글의 댓글(최종본)을 [유튜브 댓글]·[카페 댓글]·[쓰레드 댓글] 예시 후보로 남긴다."""
+        """댓글완료한 유튜브 영상·카페 글·쓰레드 글·네이버 클립의 댓글(최종본)을 [답변 예시]의 각 댓글 칸 예시 후보로 남긴다."""
         post = self.get_social(post_id)
         comment = ((post or {}).get("draft") or "").strip()
-        if not post or not comment or post.get("platform") not in ("youtube", "cafe", "threads"):
+        if not post or not comment or post.get("platform") not in ("youtube", "cafe", "threads", "clip"):
             return None
-        channel = "th_comment" if post["platform"] == "threads" else post["platform"]
+        channel = {"threads": "th_comment", "clip": "clip_comment"}.get(post["platform"], post["platform"])
         desc = (post.get("body") or "")[:1000]
         now_s = iso(now_kst())
         with self._conn() as c:

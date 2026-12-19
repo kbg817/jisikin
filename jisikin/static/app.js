@@ -293,6 +293,7 @@ function renderGroupCounts() {
   set("#cnt-cafe", sum(meta.social.counts.cafe), "처리할 카페 글");
   set("#cnt-youtube", sum(meta.social.counts.youtube), "처리할 영상");
   set("#cnt-threads", sum(meta.social.counts.threads), "댓글 달 쓰레드 글");
+  set("#cnt-clip", sum(meta.social.counts.clip), "댓글 달 네이버 클립 영상");
   if (exposureGroups) set("#cnt-exposure", exposureTodoCount(), "아직 답하지 않은 상위노출 글");
   const bad = resultItems ? resultItems.filter((i) => resultBucket(i) === "problem").length : (meta.track.problems || 0);
   $("#cnt-results").textContent = bad ? `안 보임 ${num(bad)}` : "";
@@ -1148,6 +1149,7 @@ function resultState(i) {
   if (!c) {
     if (i.platform === "cafe") return ["st-none", "자동 확인 안 함", "카페 댓글은 회원만 볼 수 있어서요"];
     if (i.platform === "threads") return ["st-none", "자동 확인 안 함", "쓰레드는 아직 확인할 수 없어요"];
+    if (i.platform === "clip") return ["st-none", "자동 확인 안 함", "네이버 클립 댓글은 아직 확인할 수 없어요"];
     return ["st-none", "확인 전", `다음 확인 ${untilTime(meta.track.next_at) || "-"}`];
   }
   if (c.state === "visible") {
@@ -1191,7 +1193,7 @@ function resultDetail(i) {
 function resultCardHtml(i) {
   // 수집을 멈춘 제품의 예전 작업도 제품 이름을 보여줌
   const p = productById(i.product) || (meta.paused_products || []).find((x) => x.id === i.product);
-  const ch = { kin: "지식iN", youtube: "유튜브", threads: "쓰레드", cafe: "카페" }[i.platform] || i.platform;
+  const ch = { kin: "지식iN", youtube: "유튜브", threads: "쓰레드", cafe: "카페", clip: "네이버 클립" }[i.platform] || i.platform;
   const noun = i.platform === "kin" ? "답변" : "댓글";
   const by = meta.auth && i.status_by ? `<span>${esc(personName(i.status_by))}</span>` : "";
   const [cls, label, sub] = resultState(i);
