@@ -81,7 +81,23 @@
       <div class="cl-excl"><span class="muted">빼고 볼 말:</span>
         ${p.exclude.map((w, i) => `<span class="th-kw cl-ex">${esc(w)}<button type="button" data-del="exclude" data-i="${i}" aria-label="${esc(w)} 빼기">×</button></span>`).join("")}
         <input data-add="exclude" maxlength="30" placeholder="${p.exclude.length ? "더 넣기" : "예) 협찬, 공구"}" aria-label="${esc(p.name)} 빼고 볼 말 더하기"></div>
+      ${statsHtml(p)}
     </div>`;
+  }
+
+  // 지난번 찾기에서 검색어마다 찾은 영상 수 (어느 검색어가 일을 안 하는지 보이게)
+  function statsHtml(p) {
+    const rows = data.word_stats?.products?.[p.id] || [];
+    if (!rows.length) return "";
+    const items = rows.map((r) => {
+      const w = `<b>${esc(r.word)}</b>`;
+      if (r.error) return `<span class="cl-ws bad" title="${esc(r.error)}">${w} 검색 실패</span>`;
+      if (!r.found) return `<span class="cl-ws warn">${w} 0개</span>`;
+      const fresh = r.fresh >= r.found ? "" : r.fresh ? ` (안 겹치는 영상 ${num(r.fresh)}개)` : " (모두 앞 검색어와 겹침)";
+      return `<span class="cl-ws ${r.fresh ? "" : "warn"}">${w} ${num(r.found)}개${fresh}</span>`;
+    });
+    return `<div class="cl-wstats"><span class="muted">지난번 찾은 영상 · ${esc(whenText(data.word_stats.at))}</span>
+      <div class="cl-wlist">${items.join("")}</div></div>`;
   }
 
   function selectHtml(key, options, label) {
@@ -94,7 +110,8 @@
     const o = data.options;
     const st = data.settings;
     const m = data.month;
-    const per = Object.fromEntries(Object.entries(o.per_keyword).map(([k, n]) => [k, n.replace("검색어마다 ", "")]));
+    const per = Object.fromEntries(Object.entries(o.per_keyword).map(([k, n]) => [k, n.replace("검색 한 번에 ", "")]));
+    const [s1, s2] = data.search_sorts || ["관련도순", "최신순"];
     const daily = st.pre_daily;
     $("#kw-clip").innerHTML = `
       <section class="panel">
@@ -107,10 +124,11 @@
         <div class="cl-sels">
           ${selectHtml("sort", o.sort, "정렬")}
           ${selectHtml("days", o.days, "기간")}
-          ${selectHtml("per_keyword", per, "검색어마다")}
+          ${selectHtml("per_keyword", per, "검색 한 번에")}
           ${selectHtml("times", o.times, "찾는 때")}
         </div>
-        <p class="hint">네이버 클립은 검색 한 번에 24개까지 보여 줘요.${data.next_at ? ` 다음 자동 찾기: ${esc(whenText(data.next_at))}` : ""}</p>
+        <p class="hint">네이버 클립은 검색 한 번에 24개까지만 보여 줘서, 검색어마다 <b>${esc(s1)}</b>과 <b>${esc(s2)}</b>으로 두 번 찾아요 (검색어마다 최대 48개).
+          좁은 검색어는 '한 달 안'으로 넓히면 더 많이 나와요.${data.next_at ? ` 다음 자동 찾기: ${esc(whenText(data.next_at))}` : ""}</p>
       </section>
       <div class="cl-setgrid">
         <section class="panel">

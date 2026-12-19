@@ -973,3 +973,14 @@ textarea.config {
   .cl-setgrid { grid-template-columns: minmax(0, 1fr); }
   .cl-sels .sel { width: 100%; justify-content: space-between; }
 }
+/* 검색어마다 지난번 찾은 영상 수 */
+.cl-wstats { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13px; }
+.cl-wlist { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
+.cl-ws { color: var(--muted); }
+.cl-ws b { color: var(--text); font-weight: 600; }
+.cl-ws.warn { color: #b45309; }
+.cl-ws.bad { color: #dc2626; }
+@media (prefers-color-scheme: dark) {
+  .cl-ws.warn { color: #fbbf24; }
+  .cl-ws.bad { color: #f87171; }
+}

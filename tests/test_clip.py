@@ -159,8 +159,11 @@ def test_collect_clips_saves_cards_and_details(tmp_path, cfg):
     only_chidifit(store, cfg, exclude=["협찬"])
     fake = FakeNaver()
     summary = clip.collect_clips(cfg, store, log=lambda m: None, session=fake, delay=0)
-    assert summary.searches == 1 and summary.new == 1 and summary.infos == 1 and not summary.errors
-    assert fake.searches[0]["query"] == "치질 연고" and fake.cards == [MID1]  # '협찬' 영상은 빠짐
+    # 관련도순 + 최신순 두 번 찾고, 두 번 다 나온 영상은 한 번만
+    assert summary.searches == 2 and summary.new == 1 and summary.infos == 1 and not summary.errors
+    assert [(q["query"], q["nso"]) for q in fake.searches] == [("치질 연고", "so:rel,p:1w"), ("치질 연고", "so:dd,p:1w")]
+    assert fake.cards == [MID1]  # '협찬' 영상은 빠짐
+    assert clip.word_stats(store)["products"]["chidifit"] == [{"word": "치질 연고", "found": 1, "fresh": 1, "error": ""}]
     post = store.get_social(clip.post_id(MID1))
     assert post["platform"] == "clip" and post["product"] == "chidifit" and post["topic_product"] == "chidifit"
     assert post["url"] == clip.CLIP_URL.format(MID1) and post["comments"] == 3 and post["views"] == 6321
@@ -175,7 +178,70 @@ def test_collect_reports_search_errors(tmp_path, cfg):
     store = Store(tmp_path / "db.sqlite")
     only_chidifit(store, cfg)
     summary = clip.collect_clips(cfg, store, log=lambda m: None, delay=0)  # 테스트에서는 네트워크가 막혀 있음
-    assert summary.searches == 0 and summary.errors and "치질 연고" in summary.errors[0]
+    assert summary.searches == 0 and len(summary.errors) == 2 and "치질 연고" in summary.errors[0]
+    stat = clip.word_stats(store)["products"]["chidifit"][0]
+    assert stat["found"] == 0 and stat["error"]
+
+
+class PagedNaver(FakeNaver):
+    """검색어·정렬마다 다른 결과를 주는 가짜 네이버: pages[(검색어, 'so:rel'|'so:dd')] = [영상 번호…]."""
+
+    def __init__(self, pages, fail=()):
+        super().__init__()
+        self.pages, self.fail = pages, set(fail)
+
+    def get(self, url, params=None, **kw):
+        if url != clip.SEARCH_URL:
+            return super().get(url, params=params, **kw)
+        self.searches.append(params)
+        key = (params["query"], params["nso"].split(",")[0])
+        if key in self.fail:
+            return Resp(500)
+        return Resp(text="<div>" + "".join(card_html(m, f"영상 {m[-3:]}") for m in self.pages.get(key, [])) + "</div>")
+
+
+def mid(i):
+    return f"{i:032X}"
+
+
+def test_collect_two_sorts_word_stats_and_best_rank(tmp_path, cfg):
+    store = Store(tmp_path / "db.sqlite")
+    only_chidifit(store, cfg)
+    clip.save_product_keywords(store, "chidifit", {"words": ["치질", "외치핵", "내치핵"]})
+    fake = PagedNaver({
+        ("치질", "so:rel"): [mid(1), mid(2), mid(3)], ("치질", "so:dd"): [mid(3), mid(4)],  # 최신순에서 1개 더
+        ("외치핵", "so:rel"): [mid(2), mid(5)], ("외치핵", "so:dd"): [mid(1)],               # 새 영상은 5번뿐
+        ("내치핵", "so:rel"): [mid(1)], ("내치핵", "so:dd"): [mid(2)],                       # 모두 겹침
+    })
+    summary = clip.collect_clips(cfg, store, log=lambda m: None, session=fake, delay=0)
+    assert [(q["query"], q["nso"].split(",")[0]) for q in fake.searches] == [
+        ("치질", "so:rel"), ("치질", "so:dd"), ("외치핵", "so:rel"), ("외치핵", "so:dd"), ("내치핵", "so:rel"), ("내치핵", "so:dd")]
+    assert summary.searches == 6 and summary.new == 5
+    stats = clip.word_stats(store)
+    assert stats["at"] and [(r["word"], r["found"], r["fresh"], r["error"]) for r in stats["products"]["chidifit"]] == [
+        ("치질", 4, 4, ""), ("외치핵", 3, 1, ""), ("내치핵", 2, 0, "")]
+    f = clip.found_info(store, [clip.post_id(mid(i)) for i in range(1, 6)])
+    at = lambda i: (f[clip.post_id(mid(i))]["keyword"], f[clip.post_id(mid(i))]["rank"])
+    assert at(4) == ("치질", 4)    # 관련도순 결과 뒤에 최신순에서 더 나온 영상
+    assert at(2) == ("외치핵", 1)  # 더 높은 순위로 찾은 검색어로 바뀜
+    assert at(1) == ("치질", 1) and at(5) == ("외치핵", 2)
+    assert clip.search_sorts("new") == ["new", "rel"] and clip.search_sorts("views") == ["views", "new"]
+
+
+def test_collect_caps_each_search_and_marks_failed_words(tmp_path, cfg):
+    store = Store(tmp_path / "db.sqlite")
+    only_chidifit(store, cfg)
+    clip.save_product_keywords(store, "chidifit", {"words": ["치질", "외치핵", "내치핵"]})
+    clip.save_settings(store, {"per_keyword": 10, "sort": "new"})
+    fake = PagedNaver({("치질", "so:dd"): [mid(100 + i) for i in range(12)]},
+                      fail={("치질", "so:rel"), ("외치핵", "so:dd"), ("외치핵", "so:rel")})
+    summary = clip.collect_clips(cfg, store, log=lambda m: None, session=fake, delay=0)
+    assert fake.searches[0]["nso"].startswith("so:dd")  # 최신순을 고르면 최신순 먼저, 그다음 관련도순
+    assert summary.searches == 3 and len(summary.errors) == 3
+    rows = {r["word"]: r for r in clip.word_stats(store)["products"]["chidifit"]}
+    assert rows["치질"]["found"] == 10 and not rows["치질"]["error"]  # 한 번에 10개 · 한쪽만 실패하면 실패 아님
+    assert rows["외치핵"]["found"] == 0 and "500" in rows["외치핵"]["error"]
+    assert rows["내치핵"]["found"] == 0 and not rows["내치핵"]["error"]
 
 
 def test_next_collect_time(tmp_path):
@@ -394,6 +460,15 @@ def test_settings_and_keywords_api(web):
     d = client.get("/api/clip/settings").get_json()
     chidi = next(p for p in d["products"] if p["id"] == "chidifit")
     assert chidi["use_youtube"] and chidi["youtube"] == ["치디핏", "치질"] and d["options"]["pre_daily"] == [10, 20, 30]
+    assert d["search_sorts"] == ["관련도순", "최신순"] and d["word_stats"] == {"at": None, "products": {}}
+    store = state.store
+    store.kv_set(clip.WORD_STATS_KEY, {"at": "2026-12-19T15:00:00+09:00",
+                                       "products": {"chidifit": [{"word": "치질", "found": 30, "fresh": 30, "error": ""}]}})
+    assert client.get("/api/clip/settings").get_json()["word_stats"]["products"]["chidifit"][0]["found"] == 30
+    # [설정] 수집 기록에 '네이버 클립'으로 보임 ('새 질문'이 아니라)
+    run = store.start_run("clip")
+    store.finish_run(run, queries=2, fetched=3, new_total=3, new_relevant=3, errors=[])
+    assert "<td>네이버 클립</td>" in client.get("/settings").get_data(as_text=True)
     d = client.post("/api/clip/keywords", json={"product": "chidifit", "words": ["치질 연고", "좌욕"], "exclude": ["협찬"]}, headers=H).get_json()
     chidi = next(p for p in d["products"] if p["id"] == "chidifit")
     assert chidi["words"] == ["치질 연고", "좌욕"] and chidi["exclude"] == ["협찬"]
