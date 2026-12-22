@@ -248,9 +248,13 @@ products:
 
 ### 쓰레드 토큰 (선택)
 1. <https://developers.facebook.com/apps> 에서 앱 만들기 → 사용 사례 **Threads API 액세스**
-2. 권한에 `threads_basic`, `threads_keyword_search` 추가 → 내 쓰레드 계정을 테스터로 등록
-3. 장기 액세스 토큰(60일) 발급 → **[설정] → API 키 → 유튜브 · 쓰레드** 에 붙여넣기
+2. 권한 7개 추가 → 내 쓰레드 계정을 테스터로 등록
+   (`threads_basic`, `threads_keyword_search`, `threads_manage_insights`, `threads_read_replies`, `threads_manage_replies`, `threads_content_publish`, `threads_profile_discovery`)
+3. **[설정] → 연결 상태 → 쓰레드 → [키 넣기]** 에 나오는 주소를 Meta 앱의 '리디렉션 콜백 URL' 에 등록
+4. 같은 칸에 **Threads 앱 ID · Threads 앱 시크릿 코드** 를 넣고 **[쓰레드 연결하기]** → 쓰레드에서 [허용]
 
+- 권한 7개를 직접 요청하고, 실제로 받은 권한을 ✓/✕ 로 보여 줍니다. 토큰 생성기로 받은 토큰을 직접 붙여넣을 수도 있습니다.
+- [설정] 에서 받은 토큰은 서버 환경변수의 `THREADS_ACCESS_TOKEN` 보다 먼저 씁니다.
 - 토큰은 프로그램이 **7일마다 자동으로 연장**합니다.
 - ⚠️ Meta **앱 검수를 통과하기 전에는 내 계정 글만** 검색됩니다. 다른 사람 글을 찾으려면 `threads_keyword_search` 권한 검수가 필요합니다.
   그 전에는 [쓰레드] 탭의 **토큰 없이 직접 보기** 링크로 키워드별 최신 글을 쓰레드에서 바로 열 수 있습니다.

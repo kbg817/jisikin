@@ -30,6 +30,8 @@ ENV_KEYS = (
     "NAVER_AD_SECRET_KEY",
     "YOUTUBE_API_KEY",
     "THREADS_ACCESS_TOKEN",
+    "THREADS_APP_ID",      # [쓰레드 연결하기] 용 (threads_connect.py)
+    "THREADS_APP_SECRET",
     "MYD_CALC_KEY",  # 명연당 계산 연결 (AI 초안의 사주·이름 계산, calc.py)
 )
 
@@ -461,8 +463,13 @@ def save_config_text(text: str, path: Path = CONFIG_PATH) -> AppConfig:
     return cfg
 
 
+# 프로그램이 스스로 바꿔 저장하는 값 (쓰레드 토큰은 7일마다 연장). 저장해 둔 것이 늘 최신이라,
+# 서버 환경변수(Render)에 예전 값이 남아 있어도 저장한 값을 쓴다.
+SAVED_FIRST = ("THREADS_ACCESS_TOKEN",)
+
+
 def load_env(path: Path = ENV_PATH) -> None:
-    """.env 파일의 KEY=VALUE 를 환경변수로 읽는다. (이미 설정된 값은 덮어쓰지 않음)"""
+    """.env 파일의 KEY=VALUE 를 환경변수로 읽는다. (이미 설정된 값은 덮어쓰지 않음, SAVED_FIRST 만 예외)"""
     if not path.exists():
         return
     for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -472,7 +479,7 @@ def load_env(path: Path = ENV_PATH) -> None:
         key, value = line.split("=", 1)
         key = key.strip().removeprefix("export ").strip()
         value = value.strip().strip('"').strip("'")
-        if key and value and key not in os.environ:
+        if key and value and (key not in os.environ or key in SAVED_FIRST):
             os.environ[key] = value
 
 

@@ -23,7 +23,7 @@ from .config import AppConfig, ConfigError
 from .diagnose import run_diagnostics
 from .calc import CalcUnavailable, calc_status
 from .drafter import MAX_EXAMPLES, USAGE_KINDS, DraftError, ai_status, generate_draft_with_calc, generate_social_draft, monthly_usage
-from . import clip, clip_ai, clip_web, threads_ai, threads_hub, threads_web
+from . import clip, clip_ai, clip_web, threads_ai, threads_connect, threads_hub, threads_web
 from .exposure import all_targets, check_exposure
 from . import hanja as hanja_mod
 from .keywords import SOURCE_LABELS, due_products, ensure_default_seeds, generate_for_product, save_seed_settings, seed_settings
@@ -564,6 +564,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
 
     threads_web.register(app, state, require_api_header, admin_required, people)  # [쓰레드] 칸
     clip_web.register(app, state, require_api_header, admin_required, people)  # [네이버 클립] 칸
+    threads_connect.register(app, state, check_csrf, admin_required)  # [설정] > [쓰레드 연결하기]
 
     # ------------------------------------------------------------ 로그인
 
@@ -1520,6 +1521,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             masked=config_mod.masked_env(),
             keys_saved=request.args.get("keys_saved") == "1",
             key_error=request.args.get("key_error"),
+            th_connect=threads_connect.result_view(state.store),
+            th_open=request.args.get("th") == "1",
             users=users,
             products=[{"id": p.id, "name": p.name, "color": p.color, "paused": False} for p in cfg.products]
             + [{"id": p.id, "name": p.name, "color": p.color, "paused": True} for p in cfg.paused],
