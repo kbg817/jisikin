@@ -2,7 +2,7 @@ import shutil
 
 import pytest
 
-from jisikin.auth import LoginLimiter
+from jisikin.auth import LoginLimiter, login_key
 from jisikin.config import EXAMPLE_CONFIG_PATH
 from jisikin.naver import RawQuestion
 
@@ -133,12 +133,35 @@ def test_logout_and_open_redirect(server):
 
 def test_login_limiter():
     lim = LoginLimiter(max_failures=3, window_seconds=60)
+    kim, lee = login_key("10.0.0.1", "kim"), login_key("10.0.0.1", "lee")
     for _ in range(3):
-        assert not lim.blocked("ip")
-        lim.fail("ip")
-    assert lim.blocked("ip")
-    lim.reset("ip")
-    assert not lim.blocked("ip")
+        assert not lim.blocked(kim)
+        lim.fail(kim)
+    assert lim.blocked(kim) and not lim.blocked(lee)
+    assert lim.blocked(login_key("10.0.0.1", " KIM "))  # 로그인할 때처럼 대소문자·공백은 무시
+    lim.reset(lee)
+    assert lim.blocked(kim)
+    lim.reset(kim)
+    assert not lim.blocked(kim)
+
+
+def test_login_limiter_expires_and_forgets(monkeypatch):
+    """15분이 지나면 풀리고, 아무 아이디나 넣어 본 기록도 남지 않는다."""
+    from jisikin import auth
+
+    now = [1000.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: now[0])
+    lim = LoginLimiter()
+    for _ in range(8):
+        lim.fail(login_key("ip", "kim"))
+    for i in range(50):
+        lim.fail(login_key("ip", f"random{i}"))
+    now[0] += 899
+    assert lim.blocked(login_key("ip", "kim"))
+    now[0] += 1
+    assert not lim.blocked(login_key("ip", "kim"))
+    lim.fail(login_key("ip", "lee"))
+    assert list(lim._fails) == [login_key("ip", "lee")]
 
 
 def test_login_requires_csrf(server):

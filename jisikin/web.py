@@ -469,7 +469,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     )
     if behind_proxy:
-        # 클라우드(Render 등)는 HTTPS 를 앞단에서 처리하고 요청을 넘겨준다
+        # 클라우드(Render 등)는 HTTPS 를 앞단에서 처리하고 요청을 넘겨준다.
+        # 단, waitress 로 켜면 X-Forwarded-* 가 여기 오기 전에 지워져서 remote_addr 는 앞단 주소다 (auth.login_key 참고)
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     limiter = auth.LoginLimiter()
     tickets = link.TicketBook()
@@ -654,21 +655,22 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         if not auth.auth_enabled():
             return redirect(url_for("index"))
         error = None
-        ip = request.remote_addr or "?"
         if request.method == "POST":
             check_csrf()
-            if limiter.blocked(ip):
+            username = request.form.get("username", "")
+            key = auth.login_key(request.remote_addr, username)
+            if limiter.blocked(key):
                 error = "로그인 시도가 너무 많습니다. 15분 뒤에 다시 시도하세요."
             else:
-                user = auth.authenticate(state.store, request.form.get("username", ""), request.form.get("password", ""))
+                user = auth.authenticate(state.store, username, request.form.get("password", ""))
                 if user:
-                    limiter.reset(ip)
+                    limiter.reset(key)
                     session.clear()
                     session.permanent = True
                     session["user"] = user
                     nxt = request.args.get("next") or "/"
                     return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
-                limiter.fail(ip)
+                limiter.fail(key)
                 error = "아이디 또는 비밀번호가 맞지 않습니다."
         return render_template("login.html", error=error)
 

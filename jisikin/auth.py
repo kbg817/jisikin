@@ -32,8 +32,12 @@ def hash_password(password: str) -> str:
     return generate_password_hash(password)
 
 
+def normalize_username(username: str | None) -> str:
+    return (username or "").strip().lower()
+
+
 def authenticate(store, username: str, password: str) -> dict | None:
-    username = (username or "").strip().lower()
+    username = normalize_username(username)
     password = password or ""
     if not username or not password:
         return None
@@ -65,29 +69,46 @@ def secret_key(data_dir: Path) -> str:
         return secrets.token_urlsafe(32)
 
 
+def login_key(ip: str | None, username: str | None) -> tuple[str, str]:
+    """로그인 실패를 세는 기준: 주소 + 아이디.
+
+    클라우드(Render)에서는 모든 접속자가 앞단 주소 하나로 보인다 (waitress 가 X-Forwarded-For 를 지움).
+    주소로만 세면 한 사람이 틀려도 모두 막히고, 그 헤더를 믿으면 접속자가 꾸며서 제한을 피할 수 있어서 아이디를 함께 센다.
+    아이디는 로그인할 때와 똑같이 다듬는다 (대소문자·공백만 바꿔 제한을 피하지 못하게).
+    """
+    return ip or "?", normalize_username(username)[:64]
+
+
 class LoginLimiter:
-    """같은 곳(IP)에서 비밀번호를 여러 번 틀리면 잠시 막는다."""
+    """같은 기준(login_key)으로 비밀번호를 여러 번 틀리면 잠시 막는다."""
 
     def __init__(self, max_failures: int = 8, window_seconds: int = 900):
         self.max_failures = max_failures
         self.window = window_seconds
-        self._fails: dict[str, list[float]] = {}
+        self._fails: dict[tuple[str, str], list[float]] = {}
+        self._swept = time.monotonic()
         self._lock = threading.Lock()
 
-    def _recent(self, key: str) -> list[float]:
+    def _recent(self, key: tuple[str, str]) -> list[float]:
         now = time.monotonic()
-        items = [t for t in self._fails.get(key, []) if now - t < self.window]
-        self._fails[key] = items
-        return items
+        return [t for t in self._fails.get(key, []) if now - t < self.window]
 
-    def blocked(self, key: str) -> bool:
+    def _sweep(self) -> None:
+        """아이디는 아무 글자나 보낼 수 있으니, 시간이 지난 기록은 1분에 한 번 지워 쌓이지 않게 한다."""
+        now = time.monotonic()
+        if now - self._swept >= 60:
+            self._swept = now
+            self._fails = {k: v for k, v in self._fails.items() if now - v[-1] < self.window}
+
+    def blocked(self, key: tuple[str, str]) -> bool:
         with self._lock:
             return len(self._recent(key)) >= self.max_failures
 
-    def fail(self, key: str) -> None:
+    def fail(self, key: tuple[str, str]) -> None:
         with self._lock:
-            self._recent(key).append(time.monotonic())
+            self._sweep()
+            self._fails[key] = [*self._recent(key), time.monotonic()]
 
-    def reset(self, key: str) -> None:
+    def reset(self, key: tuple[str, str]) -> None:
         with self._lock:
             self._fails.pop(key, None)
