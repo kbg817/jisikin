@@ -143,3 +143,22 @@ def test_saved_threads_token_wins_over_server_env(tmp_path, monkeypatch):
     monkeypatch.setenv("YOUTUBE_API_KEY", "SERVER")
     config_mod.load_env(path)
     assert os.environ["THREADS_ACCESS_TOKEN"] == "NEW" and os.environ["YOUTUBE_API_KEY"] == "SERVER"
+
+
+def test_callback_is_https_behind_cloud_proxy(tmp_path, monkeypatch):
+    """Render 처럼 앞단이 https 를 풀어 http 로 넘겨도, 보여 주는 주소와 Meta 에 보내는 주소가 모두 https."""
+    from jisikin.web import AppState, create_app
+
+    monkeypatch.setenv("JISIKIN_SECURE_COOKIE", "1")
+    for k in ("THREADS_APP_ID", "THREADS_APP_SECRET"):
+        monkeypatch.setenv(k, "")
+    cfg_path = tmp_path / "config.yaml"
+    shutil.copyfile(EXAMPLE_CONFIG_PATH, cfg_path)
+    client = create_app(AppState(cfg_path, tmp_path / "db.sqlite", env_path=tmp_path / ".env", data_dir=tmp_path), behind_proxy=True).test_client()
+    want = f"{BASE}/settings/threads/callback"
+    plain = BASE.replace("https://", "http://")
+    page = client.get("/settings", base_url=plain).get_data(as_text=True)
+    assert f'id="th-callback">{want}<' in page
+    tok = page.split('name="csrf" value="')[1].split('"')[0]
+    r = client.post("/settings/threads/connect", base_url=plain, data={"csrf": tok, "THREADS_APP_ID": "123456789", "THREADS_APP_SECRET": "x1"})
+    assert parse_qs(urlparse(r.headers["Location"]).query)["redirect_uri"] == [want]
