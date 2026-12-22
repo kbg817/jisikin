@@ -144,17 +144,38 @@
           <span class="c-state {{ 'on' if social_keys.threads else 'off' }}">{{ "연결됨" if social_keys.threads else "안 넣음" }}</span>
           <button class="btn small" type="button" data-key-toggle="key-threads">{{ "키 바꾸기" if social_keys.threads else "키 넣기" }}</button>
         </div>
-        <div class="key-box" id="key-threads" hidden>
-          <label>쓰레드 액세스 토큰<input name="THREADS_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_ACCESS_TOKEN) if masked.THREADS_ACCESS_TOKEN else 'THAA...' }}"></label>
-          <p class="how">
-            <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">Meta 개발자 앱</a>
-            → 이용 사례 <b>Threads API 액세스</b> → 권한 7개 추가 → 장기 토큰 발급.
-            권한: <b>threads_basic, threads_keyword_search, threads_manage_insights, threads_read_replies,
-            threads_manage_replies, threads_content_publish, threads_profile_discovery</b>.
-            권한을 더 넣었으면 토큰도 새로 받아야 해요. 60일짜리 토큰은 7일마다 자동으로 연장해요.<br>
-            인기 글·댓글 달 글(남의 글)은 Meta <b>앱 검토</b>를 통과해야 보여요. 내 글·답글함·글 올리기는 검토 없이 돼요.
-          </p>
-          <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+        <div class="key-box" id="key-threads" {{ "" if th_open else "hidden" }}>
+          <div id="threads-connect"></div>
+          {% if th_connect %}
+          <div class="th-result {{ 'bad' if not th_connect.ok or th_connect.missing else '' }}">
+            {% if not th_connect.ok %}<b>연결하지 못했어요. {{ th_connect.error }}</b>
+            {% elif th_connect.missing %}<b>{{ "@" ~ th_connect.username ~ " 계정에 " if th_connect.username }}연결했지만, 권한 {{ th_connect.missing | length }}개를 못 받았어요.</b>
+            <div>허용 화면에서 꺼져 있었다면 켜고 다시 연결해 주세요. 켜져 있었다면 토큰이 아니라 Meta 앱 쪽 문제예요.</div>
+            {% elif th_connect["items"] %}<b>{{ "@" ~ th_connect.username ~ " 계정에 " if th_connect.username }}연결했어요. 권한 7개를 모두 받았어요.</b>
+            {% else %}<b>연결했어요. 담긴 권한은 확인하지 못했어요.</b>{% endif %}
+            {% if th_connect["items"] %}<ul class="th-scopes">{% for s in th_connect["items"] %}<li class="{{ '' if s.ok else 'no' }}">{{ "✓" if s.ok else "✕" }} {{ s.use }} <span class="muted">{{ s.name }}</span></li>{% endfor %}</ul>{% endif %}
+            {% if th_connect.raw %}<div class="muted">Meta 가 보낸 원문</div><code>{{ th_connect.raw }}</code>{% endif %}
+            <div class="muted">{{ th_connect.at[:16] | replace("T", " ") }}에 연결 시도</div>
+          </div>
+          {% endif %}
+          <ol class="th-steps">
+            <li><a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">Meta 개발자 앱</a> → 이용 사례 → Threads API 액세스 <b>[맞춤 설정]</b> → <b>[설정]</b>에서
+              <b>리디렉션 콜백 URL</b>에 아래 주소를 넣고 저장해요. 설치 제거·삭제 콜백 URL이 비어 있으면 같은 주소를 넣어요.
+              <span class="th-copy"><code id="th-callback">{{ th_callback() }}</code><button class="btn small" type="button" id="th-copy">복사</button></span></li>
+            <li>Meta 앱의 <b>앱 설정 → 기본 설정</b>에서 <b>Threads 앱 ID</b>와 <b>Threads 앱 시크릿 코드</b>를 복사해 넣어요. 맨 위의 일반 '앱 ID'와는 다른 값이에요.</li>
+          </ol>
+          <label>Threads 앱 ID<input name="THREADS_APP_ID" inputmode="numeric" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_APP_ID) if masked.THREADS_APP_ID else '숫자' }}"></label>
+          <label>Threads 앱 시크릿 코드<input name="THREADS_APP_SECRET" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_APP_SECRET) if masked.THREADS_APP_SECRET else '붙여넣기' }}"></label>
+          <div class="row-btns"><button class="btn primary small" type="submit" formaction="/settings/threads/connect">쓰레드 연결하기</button></div>
+          <p class="how">누르면 쓰레드 허용 화면으로 가요. 연결할 쓰레드 계정으로 로그인되어 있어야 하고, 권한은 모두 켜 두고 <b>[허용]</b>을 눌러요.
+            받은 토큰은 바로 저장되고 7일마다 자동으로 연장돼요.<br>
+            인기 글·댓글 달 글(남의 글)은 Meta <b>앱 검토</b>를 통과해야 보여요. 내 글·답글함·글 올리기는 검토 없이 돼요.</p>
+          <details>
+            <summary>토큰을 직접 붙여넣기</summary>
+            <label>쓰레드 액세스 토큰<input name="THREADS_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_ACCESS_TOKEN) if masked.THREADS_ACCESS_TOKEN else 'THAA...' }}"></label>
+            <p class="how">토큰 생성기로 받은 토큰에는 일부 권한이 빠질 수 있어요.</p>
+            <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
+          </details>
         </div>
 
         <div class="conn">
@@ -351,12 +372,14 @@ document.getElementById("calc-copy").addEventListener("click", async (ev) => {
   try { await navigator.clipboard.writeText(input.value); } catch (e) { input.select(); document.execCommand("copy"); }
   ev.currentTarget.textContent = "복사됨";
 });
-document.getElementById("d-copy").addEventListener("click", async () => {
-  const text = document.getElementById("d-result").textContent;
-  try { await navigator.clipboard.writeText(text); } catch (e) {
-    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
-  }
-  document.getElementById("d-copy").textContent = "복사됨";
-});
+for (const [btn, from] of [["d-copy", "d-result"], ["th-copy", "th-callback"]]) {
+  document.getElementById(btn).addEventListener("click", async () => {
+    const text = document.getElementById(from).textContent;
+    try { await navigator.clipboard.writeText(text); } catch (e) {
+      const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    document.getElementById(btn).textContent = "복사됨";
+  });
+}
 </script>
 {% endblock %}

@@ -990,3 +990,10 @@ textarea.config {
 .th-scopes { list-style: none; margin: 4px 0 8px !important; padding: 0 !important; display: flex; flex-wrap: wrap; gap: 2px 16px; }
 .th-scopes .no { color: var(--bad); font-weight: 600; }
 .th-check code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* [쓰레드 연결하기] (설정) */
+.th-result { padding: 10px 12px; border-radius: 10px; background: var(--accent-bg); font-size: 13px; }
+.th-result.bad { background: var(--bad-bg); }
+.th-result code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+.th-steps li + li { margin-top: 8px; }
+.th-copy { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.th-copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text); }

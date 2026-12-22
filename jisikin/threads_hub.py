@@ -1289,7 +1289,7 @@ def check_view(store: Store, now: datetime | None = None) -> dict | None:
     if c["reason"] == "permission":
         if has is False:
             state, title = "scope", "지금 넣은 토큰에 '남의 글 찾기' 권한(threads_keyword_search)이 안 담겨 있어요."
-            todo = "쓰레드 설정 → 계정 → 웹사이트 권한에서 우리 앱을 지우고, 토큰을 새로 받아 [설정]에 다시 넣어 주세요."
+            todo = "[설정] → 쓰레드의 [쓰레드 연결하기]를 누르면 필요한 권한 7개를 직접 요청해서 새로 받아요."
         elif has:
             state, title = "blocked", "토큰에는 권한이 있는데 Meta 가 검색을 막고 있어요."
             todo = "토큰을 다시 받아도 그대로예요. 아래 Meta 원문을 보고 앱 설정이나 앱 검토를 확인해야 해요."

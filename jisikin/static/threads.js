@@ -171,6 +171,7 @@ function checkHtml(c) {
   const parts = [];
   if (c.title) parts.push(`<b>${esc(c.title)}</b>`);
   if (c.todo) parts.push(`<div>${esc(c.todo)}</div>`);
+  if (c.state === "scope" && admin()) parts.push('<div><a href="/settings?th=1#threads-connect">[쓰레드 연결하기] 열기</a></div>');
   if (c.short_token) parts.push(`<div><b>이 토큰은 ${esc(new Date(c.expires_at).toLocaleString("ko-KR"))}에 끝나요.</b> 60일짜리 장기 토큰이 아니에요.</div>`);
   if (!parts.length) return "";
   const chips = c.scopes ? `<ul class="th-scopes">${c.scopes.map((s) =>
