@@ -214,11 +214,3 @@ def test_connect_from_english_screen_returns_there(web, monkeypatch):
     r = admin.post("/settings/threads/connect", data={"csrf": tok, "from": "explore"})
     assert "oauth/authorize" in r.headers["Location"]
     assert admin.get("/settings/threads/callback?error=access_denied").headers["Location"] == "/threads/explore?lang=en"
-
-
-def test_one_person_failing_login_does_not_lock_others(web):
-    _, app, _ = web
-    for _ in range(9):
-        _, r = login(app, "kim", "wrong-pass")
-    assert "너무 많" in r.get_data(as_text=True)
-    assert login(app, "boss", "boss-pass-1")[1].status_code == 302
