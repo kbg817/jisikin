@@ -423,3 +423,62 @@ def test_comment_reply_and_publish_api(web, monkeypatch):
     assert r["run_at"] and "T21:00:00" in r["run_at"]
     mine = client.get("/api/threads/mine").get_json()
     assert any(s["text"] == "예약 글" and s["status"] == "wait" for s in mine["scheduled"])
+
+
+# ---------------------------------------------------------------- 연결 점검 (왜 비어 있는지)
+
+class CheckTh(FakeTh):
+    """검색을 막거나(deny) 정해 둔 글을 주고, 토큰에 담긴 권한(scopes)을 알려 주는 가짜 쓰레드."""
+
+    def __init__(self, scopes=None, deny=False, found=(), expires=None):
+        super().__init__()
+        self.scopes, self.deny, self.found, self.expires = scopes, deny, list(found), expires
+
+    def search(self, q, since, limit, search_type="RECENT"):
+        if self.deny:
+            raise SocialError("권한이 없습니다", fatal=True, reason="permission", raw="Application does not have permission (10/99)")
+        return self.found
+
+    def token_info(self):
+        if self.scopes is None:
+            raise SocialError("쓰레드 API 오류", raw="Unknown path (2500)")
+        return {"scopes": self.scopes, "expires_at": self.expires}
+
+
+def _check(store, cfg, client):
+    hub.run_threads(cfg, store, client=client, log=lambda m: None)
+    return hub.check_view(store)
+
+
+def test_check_tells_why_search_is_empty(store):
+    from jisikin.config import parse_config
+    cfg = parse_config(EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8"))
+    assert hub.check_view(store) is None
+    # 토큰에 권한이 안 담김 / 담겼는데 막힘 / 확인 못 함
+    v = _check(store, cfg, CheckTh(scopes=["threads_basic"], deny=True))
+    assert v["state"] == "scope" and "10/99" in v["raw"]
+    assert [s["name"] for s in v["scopes"] if s["ok"]] == ["threads_basic"]
+    v = _check(store, cfg, CheckTh(scopes=["threads_basic", "threads_keyword_search"], deny=True))
+    assert v["state"] == "blocked"
+    assert _check(store, cfg, CheckTh(deny=True))["state"] == "denied"
+    # 검색은 됐지만 내 글만 옴 = 앱 검토 전. 두 칸 모두 비어 있음
+    own = [post("1", "고기 안 먹는 아이", author="paparoun_official")]
+    soon = int((now_kst() + timedelta(hours=1)).timestamp())
+    v = _check(store, cfg, CheckTh(scopes=["threads_keyword_search"], found=own, expires=soon))
+    assert v["state"] == "review" and v["short_token"] and not hub.list_popular(store, "paparoun")
+    # 남의 글이 오면 안내가 사라지고, 다음에 0개여도 다시 '검토 전'이라고 하지 않음
+    v = _check(store, cfg, CheckTh(scopes=["threads_keyword_search"], found=[post("2", "고기 안 먹는 아이")]))
+    assert v["state"] == "ok" and not v["title"]
+    assert _check(store, cfg, CheckTh(scopes=["threads_keyword_search"]))["state"] == "ok"
+
+
+def test_client_token_info_and_raw_error_hide_token():
+    sess = Session(gets=[
+        Resp(200, {"data": {"is_valid": True, "scopes": ["threads_basic"], "expires_at": 1}}),
+        Resp(400, {"error": {"code": 10, "error_subcode": 42, "message": "no permission for SECRET"}}),
+    ])
+    c = ThreadsClient("SECRET", session=sess)
+    assert c.token_info()["scopes"] == ["threads_basic"] and sess.calls[0][1].endswith("/debug_token")
+    with pytest.raises(SocialError) as e:
+        c.search("q", now_kst(), 10)
+    assert "(10/42)" in e.value.raw and "SECRET" not in e.value.raw

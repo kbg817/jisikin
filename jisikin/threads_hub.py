@@ -22,7 +22,7 @@ from typing import Callable
 
 from .config import AppConfig, threads_token
 from .social import SocialError, SocialPost, ThreadsBudget, ThreadsClient, oembed_text, social_matcher
-from .storage import Store, from_iso, iso, now_kst
+from .storage import KST, Store, from_iso, iso, now_kst
 
 TH_SCHEMA = """
 -- 쓰레드 칸에서만 쓰는 제품 (설정 파일에 없는 제품)
@@ -395,6 +395,12 @@ def slot_of(now: datetime) -> str:
     return f"{now:%Y-%m-%d} {'AM' if now.hour < 12 else 'PM'}"
 
 
+def _count_owner(out: dict, posts: list, my_username: str) -> None:
+    """검색이 돌려준 글이 내 글뿐인지 남의 글도 있는지 센다 (앱 검토 전에는 Meta 가 내 글만 줌)."""
+    out["received"] += len(posts)
+    out["own"] += sum(1 for p in posts if my_username and p.author == my_username)
+
+
 def _upsert_popular(c, post: SocialPost, now_s: str, source: str = "search", product: str | None = None) -> bool:
     row = c.execute("SELECT post_id FROM th_popular WHERE post_id=?", (post.post_id,)).fetchone()
     if row is None:
@@ -424,7 +430,7 @@ def collect_popular(store: Store, client, log: Callable[[str], None], now: datet
     slot = slot_of(now)
     state = store.kv_get("th_popular_slot") or {}
     done = set(state.get("done") or []) if state.get("slot") == slot else set()
-    out = {"searches": 0, "posts": 0, "new": 0, "error": ""}
+    out = {"searches": 0, "posts": 0, "new": 0, "error": "", "raw": "", "reason": "", "received": 0, "own": 0}
     since = now - timedelta(days=POPULAR_DAYS)
     for t in topics(store, enabled_only=True):
         if not t["use_popular"]:
@@ -436,13 +442,14 @@ def collect_popular(store: Store, client, log: Callable[[str], None], now: datet
             try:
                 posts = client.search(kw, since, POPULAR_RESULTS, search_type="TOP")
             except SocialError as e:
-                out["error"] = str(e)
-                log(f"  ! 쓰레드 인기 글 '{kw}' 검색 실패: {e}")
+                out.update(error=str(e), raw=e.raw, reason=e.reason)
+                log(f"  ! 쓰레드 인기 글 '{kw}' 검색 실패: {e}" + (f" / Meta: {e.raw}" if e.raw else ""))
                 if e.fatal:
                     store.kv_set("th_popular_slot", {"slot": slot, "done": sorted(done)})
                     return out
                 continue
             out["searches"] += 1
+            _count_owner(out, posts, my_username)
             done.add(key)
             now_s = iso(now_kst())
             rank = 0
@@ -727,7 +734,7 @@ def collect_comment_posts(cfg: AppConfig, store: Store, client, log: Callable[[s
     """주제의 찾을 말로 최신 글을 찾아 social_posts 에 쌓고 그 주제의 제품으로 묶는다."""
     setup(store)
     now = now or now_kst()
-    out = {"searches": 0, "posts": 0, "new": 0, "error": ""}
+    out = {"searches": 0, "posts": 0, "new": 0, "error": "", "raw": "", "reason": "", "received": 0, "own": 0}
     since = now - timedelta(days=cfg.settings.social_age_days("threads"))
     touched: list[str] = []
     for t in topics(store, enabled_only=True):
@@ -738,12 +745,13 @@ def collect_comment_posts(cfg: AppConfig, store: Store, client, log: Callable[[s
             try:
                 posts = client.search(kw, since, cfg.settings.threads_results, search_type="RECENT")
             except SocialError as e:
-                out["error"] = str(e)
-                log(f"  ! 쓰레드 댓글 달 글 '{kw}' 검색 실패: {e}")
+                out.update(error=str(e), raw=e.raw, reason=e.reason)
+                log(f"  ! 쓰레드 댓글 달 글 '{kw}' 검색 실패: {e}" + (f" / Meta: {e.raw}" if e.raw else ""))
                 if e.fatal:
                     break
                 continue
             out["searches"] += 1
+            _count_owner(out, posts, my_username)
             for p in posts:
                 if p.is_reply or _excluded(p.body, t["exclude"]) or (my_username and p.author == my_username):
                     continue
@@ -1236,6 +1244,77 @@ def set_status(store: Store, **parts) -> None:
     store.kv_update("th_status", upd, {})
 
 
+CHECK_KEY = "th_check"
+SCOPE_USES = {
+    "threads_basic": "기본", "threads_keyword_search": "남의 글 찾기", "threads_manage_insights": "내 글 숫자",
+    "threads_read_replies": "답글 보기", "threads_manage_replies": "답글 달기", "threads_content_publish": "글 올리기",
+    "threads_profile_discovery": "지켜보는 계정",
+}
+
+
+def save_check(store: Store, client, popular: dict, comment: dict) -> None:
+    """인기 글·댓글 달 글이 왜 비어 있는지 가리기 위해, 토큰에 담긴 권한과 검색 결과를 남긴다."""
+    info, info_error = {}, ""
+    if hasattr(client, "token_info"):
+        try:
+            info = client.token_info()
+        except SocialError as e:
+            info_error = e.raw or str(e)
+    failed = popular if popular.get("error") else comment
+    scopes = info.get("scopes")
+    prev = store.kv_get(CHECK_KEY) or {}
+    received = popular.get("received", 0) + comment.get("received", 0)
+    own = popular.get("own", 0) + comment.get("own", 0)
+    store.kv_set(CHECK_KEY, {
+        "at": iso(now_kst()),
+        "scopes": scopes if isinstance(scopes, list) else None,
+        "expires_at": info.get("expires_at") or None,
+        "info_error": info_error,
+        "searches": popular.get("searches", 0) + comment.get("searches", 0),
+        "received": received, "own": own,
+        "others_ever": bool(prev.get("others_ever")) or received > own,  # 남의 글이 한 번이라도 왔으면 검토 통과
+        "error": failed.get("error", ""), "reason": failed.get("reason", ""), "raw": failed.get("raw", ""),
+    })
+
+
+def check_view(store: Store, now: datetime | None = None) -> dict | None:
+    """화면에 보여 줄 점검 결과: 지금 막힌 이유 하나와 할 일."""
+    c = store.kv_get(CHECK_KEY)
+    if not c:
+        return None
+    now = now or now_kst()
+    scopes = c.get("scopes")
+    has = None if scopes is None else "threads_keyword_search" in scopes
+    state, title, todo = "ok", "", ""
+    if c["reason"] == "permission":
+        if has is False:
+            state, title = "scope", "지금 넣은 토큰에 '남의 글 찾기' 권한(threads_keyword_search)이 안 담겨 있어요."
+            todo = "쓰레드 설정 → 계정 → 웹사이트 권한에서 우리 앱을 지우고, 토큰을 새로 받아 [설정]에 다시 넣어 주세요."
+        elif has:
+            state, title = "blocked", "토큰에는 권한이 있는데 Meta 가 검색을 막고 있어요."
+            todo = "토큰을 다시 받아도 그대로예요. 아래 Meta 원문을 보고 앱 설정이나 앱 검토를 확인해야 해요."
+        else:
+            state, title = "denied", "Meta 가 키워드 검색을 거절했어요. 토큰에 어떤 권한이 담겼는지는 확인하지 못했어요."
+            todo = "아래 Meta 원문을 확인해 주세요."
+    elif c["error"]:
+        state, title = "error", c["error"]
+    elif not c.get("others_ever") and c["searches"]:
+        state = "review"
+        title = ("검색은 되는데, Meta 가 내 글만 보내 줘요. 앱 검토 전이라 그래요." if c["received"]
+                 else "검색은 되는데, 온 글이 하나도 없어요.")
+        todo = ((f"온 글 {c['received']}개가 모두 내 글이라 이 칸에서는 뺐어요. " if c["received"] else "") +
+                "Meta 앱 검토(threads_keyword_search)를 통과하기 전에는 남의 글이 오지 않아서 인기 글과 댓글 달 글이 비어 있어요.")
+    exp = c.get("expires_at")
+    exp_at = datetime.fromtimestamp(exp, KST) if isinstance(exp, (int, float)) and exp > 0 else None
+    return {
+        "at": c["at"], "state": state, "title": title, "todo": todo,
+        "raw": c.get("raw") or c.get("info_error") or "",
+        "scopes": None if scopes is None else [{"name": k, "use": v, "ok": k in scopes} for k, v in SCOPE_USES.items()],
+        "expires_at": iso(exp_at),
+        "short_token": bool(exp_at and exp_at - now < timedelta(days=3)),
+    }
+
+
 @dataclass
 class ThreadsSummary:
     popular: dict = field(default_factory=dict)
@@ -1275,6 +1354,7 @@ def run_threads(cfg: AppConfig, store: Store, client: ThreadsClient | None = Non
     out.comment = collect_comment_posts(cfg, store, client, log, now, my_username=my_name)
     set_status(store, search=out.popular.get("error") or out.comment.get("error") or "",
                profile=(out.watch or {}).get("error", ""))
+    save_check(store, client, out.popular, out.comment)
     if analyze:
         for p in all_products(cfg, store):
             todo = [x for x in list_popular(store, p["id"], now=now)[:AUTO_ANALYZE] if not x["analysis"]]
