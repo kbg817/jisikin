@@ -176,6 +176,7 @@ RISING_RANK = 5               # 지금 이 순위 안이면 '급상승'
 AUTO_ANALYZE = 3              # 제품마다 위쪽 인기 글 몇 개는 AI 가 미리 뜯어봄
 INSIGHTS_HOURS = 3            # 내 글 숫자를 다시 가져오는 간격
 MY_POSTS_DAYS = 30            # 이보다 오래된 내 글은 숫자를 더 가져오지 않음
+FORGOTTEN_KEY = "th_forgotten"  # 삭제를 요청한 사람들의 쓰레드 아이디
 REPLY_POSTS_DAYS = 14         # 이 안에 올린 내 글의 답글만 가져옴
 BENCH_SIMILARITY = 0.6        # 바꿔 쓰기 초안과 이만큼 비슷하면 '벤치마킹한 글'
 DEFAULT_HOUR = 21             # 반응 좋은 시간을 아직 모를 때 예약 시각 (밤 9시)
@@ -440,7 +441,7 @@ def collect_popular(store: Store, client, log: Callable[[str], None], now: datet
             if key in done:
                 continue
             try:
-                posts = client.search(kw, since, POPULAR_RESULTS, search_type="TOP")
+                posts = drop_forgotten(store, client.search(kw, since, POPULAR_RESULTS, search_type="TOP"))
             except SocialError as e:
                 out.update(error=str(e), raw=e.raw, reason=e.reason)
                 log(f"  ! 쓰레드 인기 글 '{kw}' 검색 실패: {e}" + (f" / Meta: {e.raw}" if e.raw else ""))
@@ -617,6 +618,8 @@ def import_link(store: Store, client, url: str, product: str, text: str = "") ->
     if not m:
         raise ValueError("쓰레드 글 주소를 넣어 주세요 (threads.net/@아이디/post/...)")
     author, code = m.group(1), m.group(2)
+    if author.lstrip("@").lower() in (store.kv_get(FORGOTTEN_KEY) or []):
+        raise ValueError("삭제를 요청한 분의 글이라 저장하지 않아요.")
     body = (text or "").strip()
     if not body and client is not None:
         try:
@@ -673,13 +676,19 @@ def watch_list(store: Store, product: str | None = None) -> list[dict]:
         return [dict(r) for r in c.execute(sql + " ORDER BY id", args)]
 
 
+def clean_username(text: str) -> str:
+    """'@아이디', '아이디', 프로필 주소 → 아이디. 아니면 ValueError."""
+    text = (text or "").strip()
+    m = re.search(r"threads\.(?:net|com)/@([\w.]+)", text)
+    name = (m.group(1) if m else text).lstrip("@")
+    if not re.fullmatch(r"[\w.]{1,40}", name):
+        raise ValueError("쓰레드 아이디를 넣어 주세요 (예: @아이디)")
+    return name
+
+
 def add_watch(store: Store, product: str, username: str, by: str) -> int:
     setup(store)
-    username = (username or "").strip()
-    m = re.search(r"threads\.(?:net|com)/@([\w.]+)", username)
-    username = (m.group(1) if m else username).lstrip("@")
-    if not re.fullmatch(r"[\w.]{1,40}", username):
-        raise ValueError("쓰레드 아이디를 넣어 주세요 (예: @아이디)")
+    username = clean_username(username)
     with store._conn() as c:
         row = c.execute("SELECT id FROM th_watch WHERE product=? AND username=?", (product, username)).fetchone()
         if row:
@@ -688,6 +697,31 @@ def add_watch(store: Store, product: str, username: str, by: str) -> int:
             "INSERT INTO th_watch (product, username, created_by, created_at) VALUES (?,?,?,?)",
             (product, username, by, iso(now_kst())),
         ).lastrowid
+
+
+def drop_forgotten(store: Store, posts: list) -> list:
+    """삭제를 요청한 사람의 글·답글은 다시 저장하지 않는다."""
+    gone = set(store.kv_get(FORGOTTEN_KEY) or [])
+    if not gone:
+        return posts
+    return [p for p in posts if ((p.get("username") if isinstance(p, dict) else p.author) or "").lower() not in gone]
+
+
+def forget_user(store: Store, username: str) -> int:
+    """그 사람의 글·답글을 저장소에서 지우고 앞으로도 저장하지 않는다 (개인정보 삭제 요청). 지운 글 수를 돌려준다."""
+    setup(store)
+    name = clean_username(username).lower()
+    store.kv_update(FORGOTTEN_KEY, lambda cur: sorted({*(cur or []), name}), [])
+    with store._conn() as c:
+        ids = [r["post_id"] for r in c.execute("SELECT post_id FROM th_popular WHERE lower(author)=?", (name,))]
+        for pid in ids:
+            for table in ("th_ranks", "th_seen", "th_firstlines"):
+                c.execute(f"DELETE FROM {table} WHERE post_id=?", (pid,))
+        n = c.execute("DELETE FROM th_popular WHERE lower(author)=?", (name,)).rowcount
+        n += c.execute("DELETE FROM th_replies WHERE lower(username)=?", (name,)).rowcount
+        n += c.execute("DELETE FROM social_posts WHERE platform='threads' AND lower(author)=?", (name,)).rowcount
+        c.execute("DELETE FROM th_watch WHERE lower(username)=?", (name,))
+    return n
 
 
 def delete_watch(store: Store, watch_id: int) -> bool:
@@ -707,7 +741,7 @@ def scan_watch(store: Store, client, log: Callable[[str], None], now: datetime |
     since = now - timedelta(days=POPULAR_DAYS)
     for w in watch_list(store):
         try:
-            posts = client.profile_posts(w["username"], 10)
+            posts = drop_forgotten(store, client.profile_posts(w["username"], 10))
             err = ""
         except SocialError as e:
             posts, err = [], str(e)
@@ -743,7 +777,7 @@ def collect_comment_posts(cfg: AppConfig, store: Store, client, log: Callable[[s
         mine: list[str] = []
         for kw in t["keywords"]:
             try:
-                posts = client.search(kw, since, cfg.settings.threads_results, search_type="RECENT")
+                posts = drop_forgotten(store, client.search(kw, since, cfg.settings.threads_results, search_type="RECENT"))
             except SocialError as e:
                 out.update(error=str(e), raw=e.raw, reason=e.reason)
                 log(f"  ! 쓰레드 댓글 달 글 '{kw}' 검색 실패: {e}" + (f" / Meta: {e.raw}" if e.raw else ""))
@@ -956,7 +990,7 @@ def sync_mine(store: Store, client, log: Callable[[str], None], now: datetime | 
         ).fetchall()
     for r in recent:
         try:
-            replies = client.replies(r["media_id"])
+            replies = drop_forgotten(store, client.replies(r["media_id"]))
         except SocialError as e:
             out["errors"]["replies"] = str(e)
             if e.fatal:

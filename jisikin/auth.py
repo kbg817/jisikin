@@ -18,6 +18,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 LOCAL_USER = {"username": "", "name": "", "role": "admin"}
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,19}$")
 MIN_PASSWORD = 6
+REVIEWER_KEY = "meta_reviewer"
+REVIEWER_NAME = "meta-review"
 
 
 def auth_enabled() -> bool:
@@ -45,7 +47,23 @@ def authenticate(store, username: str, password: str) -> dict | None:
     user = store.get_user(username)
     if user and user["active"] and check_password_hash(user["password_hash"], password):
         return {"username": user["username"], "name": user["name"], "role": "staff"}
+    reviewer = store.kv_get(REVIEWER_KEY)
+    if reviewer and username == reviewer["username"] and check_password_hash(reviewer["password_hash"], password):
+        return {"username": username, "name": "Meta reviewer", "role": "reviewer", "key": reviewer["key"]}
     return None
+
+
+def reset_reviewer(store) -> str:
+    """Meta 앱 검토 담당자 계정을 새로 만들고 비밀번호를 돌려준다 (저장은 해시만). 쓰레드 [직접 찾기] 화면만 볼 수 있다."""
+    password = secrets.token_urlsafe(9)
+    store.kv_set(REVIEWER_KEY, {"username": REVIEWER_NAME, "password_hash": hash_password(password), "key": secrets.token_hex(8)})
+    return password
+
+
+def reviewer_valid(store, user: dict) -> bool:
+    """비밀번호를 새로 만들거나 계정을 끄면, 이미 로그인한 심사 계정도 바로 끊긴다."""
+    reviewer = store.kv_get(REVIEWER_KEY)
+    return bool(reviewer) and reviewer["key"] == user.get("key")
 
 
 def secret_key(data_dir: Path) -> str:

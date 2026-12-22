@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% macro t(ko, en) %}{{ en if lang == "en" else ko }}{% endmacro %}
+{% block title %}{{ t("직접 찾기 - 답변·댓글 센터", "Find on Threads - Answer & Comment Center") }}{% endblock %}
+{% block body_class %}th-page fx-page{% endblock %}
+{% block body %}
+<header class="th-head">
+  <div class="ph-text">
+    <h1>{{ t("직접 찾기", "Find on Threads") }}</h1>
+    <p>{{ t("쓰레드 공개 글을 검색어나 계정으로 바로 찾아봐요.", "Our staff use this screen to find public posts and accounts related to our products.") }}</p>
+  </div>
+  {% if lang == "ko" %}<a class="btn small" href="/threads">쓰레드 칸으로</a>{% endif %}
+</header>
+
+<section class="panel fx-box">
+  <h2>{{ t("연결된 계정", "Connected Threads account") }}</h2>
+  {% if connected %}
+  <p><b>{{ "@" ~ me if me else t("연결됨", "Connected") }}</b>
+    <span class="muted">{{ t("이 계정으로 찾아요.", "Searches are made on behalf of this account.") }}</span></p>
+  {% if connect and connect["items"] %}<ul class="th-scopes">{% for s in connect["items"] %}<li class="{{ '' if s.ok else 'no' }}">{{ "✓" if s.ok else "✕" }} {{ s.name if lang == "en" else s.use }}</li>{% endfor %}</ul>{% endif %}
+  {% else %}<p>{{ t("아직 연결하지 않았어요.", "No Threads account is connected yet.") }}</p>{% endif %}
+  {% if connect and not connect.ok and connect.error %}<p class="error">{{ t(connect.error, "The connection was not completed.") }} {{ connect.raw }}</p>{% endif %}
+  {% if can_connect and lang == "en" %}
+  <form method="post" action="/settings/threads/connect">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from" value="explore">
+    <button class="btn primary" type="submit">{{ "Reconnect with Threads" if connected else "Connect with Threads" }}</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="panel fx-box">
+  <h2>{{ t("검색어로 공개 글 찾기", "Search public posts") }} {% if lang == "en" %}<code>threads_keyword_search</code>{% endif %}</h2>
+  <p class="muted">{{ t("제품과 관련된 말을 넣으면 그 말이 들어간 공개 글이 나와요.", "Enter a topic related to our products. The app shows matching public posts so staff can read them and reply on Threads.") }}</p>
+  <form class="fx-form" id="fx-search">
+    <input name="q" maxlength="60" required aria-label="{{ t('찾을 말', 'Keyword') }}" placeholder="{{ t('찾을 말', 'Keyword') }}">
+    <select name="sort" aria-label="{{ t('순서', 'Order') }}"><option value="recent">{{ t("최신 순", "Recent") }}</option><option value="top">{{ t("인기 순", "Top") }}</option></select>
+    <button class="btn primary" type="submit">{{ t("찾기", "Search") }}</button>
+  </form>
+  {% if words %}<div class="fx-chips"><span class="muted">{{ t("눌러서 찾기", "Try") }}</span>{% for w in words %}<button type="button" class="tab" data-fill="fx-search">{{ w }}</button>{% endfor %}</div>{% endif %}
+  <div class="fx-out" aria-live="polite"></div>
+</section>
+
+<section class="panel fx-box">
+  <h2>{{ t("계정으로 찾기", "Look up a public account") }} {% if lang == "en" %}<code>threads_profile_discovery</code>{% endif %}</h2>
+  <p class="muted">{{ t("공개 계정의 소개와 최근 글이 나와요.", "Enter the username of a public account. The app shows its public profile and recent posts so staff can compare them with our own content.") }}</p>
+  <form class="fx-form" id="fx-profile">
+    <input name="username" maxlength="80" required autocapitalize="none" aria-label="{{ t('쓰레드 아이디', 'Username') }}" placeholder="{{ t('@아이디 또는 프로필 주소', '@username') }}">
+    <button class="btn primary" type="submit">{{ t("찾기", "Look up") }}</button>
+  </form>
+  <div class="fx-chips"><span class="muted">{{ t("눌러서 찾기", "Try") }}</span>{% for w in official %}<button type="button" class="tab" data-fill="fx-profile">@{{ w }}</button>{% endfor %}</div>
+  <div class="fx-out" aria-live="polite"></div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.EX_LANG = {{ lang | tojson }};</script>
+<script src="{{ url_for('static', filename='explore.js') }}"></script>
+{% endblock %}

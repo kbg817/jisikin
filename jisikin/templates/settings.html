@@ -170,6 +170,7 @@
           <p class="how">누르면 쓰레드 허용 화면으로 가요. 연결할 쓰레드 계정으로 로그인되어 있어야 하고, 권한은 모두 켜 두고 <b>[허용]</b>을 눌러요.
             받은 토큰은 바로 저장되고 7일마다 자동으로 연장돼요.<br>
             인기 글·댓글 달 글(남의 글)은 Meta <b>앱 검토</b>를 통과해야 보여요. 내 글·답글함·글 올리기는 검토 없이 돼요.</p>
+          <p class="how"><a href="/settings/review">앱 검토 준비하기</a> 개인정보처리방침, 심사용 계정, 영문 설명, 녹화 순서가 들어 있어요.</p>
           <details>
             <summary>토큰을 직접 붙여넣기</summary>
             <label>쓰레드 액세스 토큰<input name="THREADS_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_ACCESS_TOKEN) if masked.THREADS_ACCESS_TOKEN else 'THAA...' }}"></label>

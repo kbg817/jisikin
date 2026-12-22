@@ -464,6 +464,10 @@ class ThreadsClient:
         )
         return [p for p in (_th_post(d) for d in data.get("data") or []) if p]
 
+    def profile_lookup(self, username: str) -> dict:
+        """공개 계정 소개: username, name, biography, follower_count, is_verified ..."""
+        return self._call("GET", f"{TH_API}/profile_lookup", {"username": username.lstrip("@")}, need="profile")
+
     def oembed(self, url: str) -> dict:
         """공개 글 주소 → {html, author_name ...}. 본문 글자는 html 안 blockquote 에서 꺼낸다."""
         return self._call("GET", f"{TH_API}/oembed", {"url": url})
@@ -539,6 +543,8 @@ def collect_social(
     log: Callable[[str], None] = print,
     save_threads_token: Callable[[str], None] | None = None,
 ) -> SocialSummary:
+    from .threads_hub import drop_forgotten  # threads_hub 가 이 파일을 쓰므로 여기서 부름
+
     started = time.monotonic()
     s = cfg.settings
     summary = SocialSummary()
@@ -569,6 +575,8 @@ def collect_social(
                         break
                     continue
                 fails = 0
+                if platform == "threads":
+                    posts = drop_forgotten(store, posts)
                 for post in posts:
                     summary.fetched += 1
                     summary.per_platform[platform] = summary.per_platform.get(platform, 0) + 1

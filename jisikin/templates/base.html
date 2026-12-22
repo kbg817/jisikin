@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="{{ lang or 'ko' }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,6 +9,19 @@
 </head>
 <body class="{% block body_class %}{% endblock %}">
 {% set ep = request.endpoint %}
+{% if lang == "en" %}
+<aside class="side" id="side" aria-label="Menu">
+  <a class="logo" href="/threads/explore?lang=en"><span class="logo-q" aria-hidden="true">Q</span><b>Answer &amp; Comment Center</b></a>
+  <nav class="nav"><a class="nav-item on" href="/threads/explore?lang=en">Find on Threads</a><a class="nav-item" href="/privacy" target="_blank">Privacy Policy</a></nav>
+  {% if auth_on and user.username %}
+  <form class="side-foot" method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <b>{{ "Administrator" if user.role == "admin" else user.name }}</b>
+    <button type="submit" class="linkbtn">Sign out</button>
+  </form>
+  {% endif %}
+</aside>
+{% else %}
 <aside class="side" id="side" aria-label="메뉴">
   <a class="logo" href="/"><span class="logo-q" aria-hidden="true">Q</span><b>답변·댓글 센터</b></a>
   <nav class="nav">
@@ -36,18 +49,21 @@
   </form>
   {% endif %}
 </aside>
+{% endif %}
 <div class="backdrop" data-drawer></div>
 
 <div class="main">
   {% block body %}{% endblock %}
 </div>
 
+{% if lang != "en" %}
 <nav class="tabbar" aria-label="아래 메뉴">
   <a href="/#feed" data-tab="todo">할 일</a>
   <a href="/#exposure" data-tab="exposure">상위노출</a>
   <a href="/#results" data-tab="results">결과 <span class="cnt bad" id="tab-cnt-results"></span></a>
   <button type="button" data-drawer>더보기</button>
 </nav>
+{% endif %}
 <script>
 // 휴대폰: [더보기]를 누르면 왼쪽 메뉴가 열림
 document.addEventListener("click", (ev) => {
