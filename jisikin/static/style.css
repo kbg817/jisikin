@@ -997,3 +997,53 @@ textarea.config {
 .th-steps li + li { margin-top: 8px; }
 .th-copy { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .th-copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+/* [직접 찾기] · Meta 앱 검토 준비 · 개인정보처리방침 */
+.fx-page .main, .kit-page .main { max-width: calc(var(--side-w) + 900px); }
+.fx-page .panel, .kit-page .panel { margin-bottom: 0; }
+.fx-page .panel p { margin: 0 0 10px; }
+.kit-page .panel > .note { margin: 12px 0 0; }
+.kit-page .panel > :last-child { margin-bottom: 0; }
+.fx-page .th-head > .btn, .kit-page .th-head > .btn { margin-left: auto; }
+.kit-page .th-result { margin-bottom: 12px; }
+.kit-page .th-result code { display: inline; margin-right: 10px; }
+.fx-form, .kit-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+.fx-form input { flex: 1 1 160px; width: auto; min-width: 0; }
+.fx-form select { width: auto; flex: none; }
+html[lang=en] .logo b { font-size: 14px; white-space: normal; line-height: 1.3; }
+.fx-form input, .fx-form select, .kit-form input:not([type=hidden]) {
+  min-height: 44px; padding: 0 12px; border: 1px solid var(--line2); border-radius: 10px; background: var(--sunk); color: var(--text); font-size: 15px;
+}
+.fx-form .btn, .kit-form .btn { min-height: 44px; }
+.kit-form label { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); }
+.fx-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; font-size: 14px; }
+.fx-out:not(:empty) { margin-top: 16px; }
+.fx-post, .fx-profile { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+.fx-post p, .fx-profile p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fx-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 14px; }
+.fx-meta a { margin-left: auto; }
+.fx-own { font-size: 12px; font-weight: 700; color: var(--accent); background: var(--accent-bg); border-radius: 999px; padding: 2px 8px; }
+.fx-page h2 code, .kit-page code { font-size: 13px; font-weight: 400; color: var(--muted); }
+.fx-page .error span { display: block; overflow-wrap: anywhere; font-size: 13px; }
+.kit-page h3 { font-size: 15px; margin: 18px 0 8px; }
+.kit-copy { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.kit-copy pre {
+  flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--sunk); font: inherit; font-size: 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.kit-copy.big { align-items: flex-start; }
+.kit-copy.big pre { max-height: 220px; overflow-y: auto; }
+.kit-copy .btn { flex: none; }
+.kit-urls { margin: 0; }
+.kit-urls dt { font-size: 14px; font-weight: 700; margin-top: 12px; }
+.kit-urls dd { margin: 0; }
+.kit-steps { margin: 0; padding-left: 20px; }
+.kit-steps li + li { margin-top: 8px; }
+.kit-check { list-style: none; margin: 0 0 12px; padding: 0; }
+.kit-check li { padding: 4px 0; }
+.kit-check .done { color: var(--accent); }
+.doc { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; line-height: 1.7; }
+.doc h1 { font-size: 26px; margin: 24px 0 12px; }
+.doc h2 { font-size: 18px; margin: 28px 0 8px; }
+.doc ul, .doc ol { padding-left: 22px; }
+.doc li + li { margin-top: 6px; }
+.doc hr { border: 0; border-top: 1px solid var(--line); margin: 40px 0 0; }

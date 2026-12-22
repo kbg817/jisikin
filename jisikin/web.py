@@ -23,7 +23,7 @@ from .config import AppConfig, ConfigError
 from .diagnose import run_diagnostics
 from .calc import CalcUnavailable, calc_status
 from .drafter import MAX_EXAMPLES, USAGE_KINDS, DraftError, ai_status, generate_draft_with_calc, generate_social_draft, monthly_usage
-from . import clip, clip_ai, clip_web, threads_ai, threads_connect, threads_hub, threads_web
+from . import clip, clip_ai, clip_web, threads_ai, threads_connect, threads_hub, threads_review, threads_web
 from .exposure import all_targets, check_exposure
 from . import hanja as hanja_mod
 from .keywords import SOURCE_LABELS, due_products, ensure_default_seeds, generate_for_product, save_seed_settings, seed_settings
@@ -536,8 +536,16 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             if not row or not row["active"]:
                 session.clear()
                 user = None
+        elif user and user.get("role") == "reviewer" and not auth.reviewer_valid(state.store, user):
+            session.clear()
+            user = None
         g.user = user
-        if user or request.endpoint in ("login", "static", "healthz", "sso", "link_summary", "link_deactivate"):
+        if user and user.get("role") == "reviewer" and request.endpoint not in threads_review.REVIEWER_ENDPOINTS:
+            # Meta 심사 담당자는 [직접 찾기] 화면만: 다른 주소는 그 화면으로 보내고, 나머지 요청은 막는다
+            if request.method == "GET" and not request.path.startswith("/api/"):
+                return redirect(url_for("threads_explore"))
+            abort(403)
+        if user or request.endpoint in ("login", "static", "healthz", "sso", "link_summary", "link_deactivate") + threads_review.PUBLIC_ENDPOINTS:
             return None
         if request.path.startswith("/api/"):
             return jsonify(error="로그인이 필요합니다"), 401
@@ -566,6 +574,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     threads_web.register(app, state, require_api_header, admin_required, people)  # [쓰레드] 칸
     clip_web.register(app, state, require_api_header, admin_required, people)  # [네이버 클립] 칸
     threads_connect.register(app, state, check_csrf, admin_required)  # [설정] > [쓰레드 연결하기]
+    threads_review.register(app, state, check_csrf, require_api_header, admin_required)  # [직접 찾기] · Meta 앱 검토 준비
 
     # ------------------------------------------------------------ 로그인
 
