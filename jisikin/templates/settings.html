@@ -160,9 +160,9 @@
           {% endif %}
           <ol class="th-steps">
             <li><a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">Meta 개발자 앱</a> → 이용 사례 → Threads API 액세스 <b>[맞춤 설정]</b> → <b>[설정]</b>에서
-              <b>리디렉션 콜백 URL</b>에 아래 주소를 넣고 저장해요. 설치 제거·삭제 콜백 URL이 비어 있으면 같은 주소를 넣어요.
+              <b>리디렉션 콜백 URL</b>, <b>제거 콜백 URL</b>, <b>삭제 콜백 URL</b> 세 칸에 아래 주소를 넣고 저장해요.
               <span class="th-copy"><code id="th-callback">{{ th_callback() }}</code><button class="btn small" type="button" id="th-copy">복사</button></span></li>
-            <li>Meta 앱의 <b>앱 설정 → 기본 설정</b>에서 <b>Threads 앱 ID</b>와 <b>Threads 앱 시크릿 코드</b>를 복사해 넣어요. 맨 위의 일반 '앱 ID'와는 다른 값이에요.</li>
+            <li>같은 화면 맨 위의 <b>Threads 앱 ID</b>와 <b>Threads 앱 시크릿 코드</b>([보기]를 누르면 나와요)를 복사해 아래에 넣어요.</li>
           </ol>
           <label>Threads 앱 ID<input name="THREADS_APP_ID" inputmode="numeric" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_APP_ID) if masked.THREADS_APP_ID else '숫자' }}"></label>
           <label>Threads 앱 시크릿 코드<input name="THREADS_APP_SECRET" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_APP_SECRET) if masked.THREADS_APP_SECRET else '붙여넣기' }}"></label>

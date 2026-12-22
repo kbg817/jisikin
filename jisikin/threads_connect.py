@@ -110,9 +110,15 @@ def register(app, state, check_csrf, admin_required) -> None:
             store.kv_set(RESULT_KEY, {"at": iso(now_kst()), "ok": False, "error": "", "raw": "", "username": "", "scopes": None, **result})
         return redirect(url_for("settings", th=1) + "#threads-connect")
 
+    def callback_url() -> str:
+        """Meta 에 등록하고 연결할 때도 보내는 주소. 클라우드에서는 앞단이 https 를 풀고 넘겨서
+        서버에는 http 로 보이므로, https 로 운영하는 서버(JISIKIN_SECURE_COOKIE=1)면 https 로 적는다 (Meta 는 https 만 받음)."""
+        scheme = "https" if app.config["SESSION_COOKIE_SECURE"] else None
+        return url_for("threads_connect_callback", _external=True, _scheme=scheme)
+
     @app.context_processor
     def inject_connect():
-        return {"th_callback": lambda: url_for("threads_connect_callback", _external=True)}
+        return {"th_callback": callback_url}
 
     @app.post("/settings/threads/connect")
     @admin_required
@@ -129,7 +135,7 @@ def register(app, state, check_csrf, admin_required) -> None:
         app_id, secret = app_keys()
         if not (app_id and secret):
             return back(error="Threads 앱 ID와 Threads 앱 시크릿 코드를 둘 다 넣어 주세요.")
-        redirect_uri = url_for("threads_connect_callback", _external=True)
+        redirect_uri = callback_url()
         token = secrets.token_urlsafe(24)
         session["th_connect"] = {"state": token, "redirect": redirect_uri, "until": time.time() + STATE_MINUTES * 60}
         return redirect(authorize_url(app_id, redirect_uri, token))
