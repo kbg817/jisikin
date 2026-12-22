@@ -59,6 +59,7 @@ def register(app, state, require_api_header, admin_required, people) -> None:
             quota={"used": ThreadsBudget(store).used(), "limit": ThreadsBudget(store).daily_limit},
             status={k: v for k, v in st.items() if v.get("error")},
             token=state.threads_client() is not None,
+            check=hub.check_view(store),
             ai=ai_status()[0],
             admin=is_admin(),
             best=hub.best_hour(store),

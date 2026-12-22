@@ -984,3 +984,9 @@ textarea.config {
   .cl-ws.warn { color: #fbbf24; }
   .cl-ws.bad { color: #f87171; }
 }
+/* 쓰레드 연결 점검 */
+.th-check { margin-top: 8px; font-size: 13px; }
+.th-check summary { cursor: pointer; }
+.th-scopes { list-style: none; margin: 4px 0 8px !important; padding: 0 !important; display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.th-scopes .no { color: var(--bad); font-weight: 600; }
+.th-check code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }

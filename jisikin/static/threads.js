@@ -151,7 +151,9 @@ function renderNotice() {
   }
   const st = m.status || {};
   const lines = [];
+  const finding = S.tab === "popular" || S.tab === "comment";
   for (const [k, v] of Object.entries(st)) {
+    if (k === "search" && m.check) continue;  // 아래 점검 상자에서 이유까지 보여 줌
     if (k === "search" && S.tab !== "popular" && S.tab !== "comment") continue;
     if ((k === "insights" || k === "basic") && S.tab !== "mine" && S.tab !== "replies") continue;
     if (k === "replies" && S.tab !== "replies") continue;
@@ -159,11 +161,24 @@ function renderNotice() {
     lines.push(`<li>${esc(v.error)}</li>`);
   }
   if (lines.length) out.push(`<div class="notice bad"><b>쓰레드에서 못 가져온 것</b><ul>${lines.join("")}</ul></div>`);
-  if (m.token && (S.tab === "popular" || S.tab === "comment")) {
-    out.push(`<div class="th-yellow"><b>남의 글이 안 보이면</b> — 쓰레드 '키워드 검색'은 Meta 앱 검토(threads_keyword_search)를 받기 전에는
-      <b>내 글만</b> 찾아져요. 검토가 끝나면 따로 할 일 없이 남의 글이 쌓이기 시작해요.</div>`);
-  }
+  if (m.token && finding) out.push(m.check ? checkHtml(m.check) : `<div class="th-yellow"><b>Meta 앱 검토 전에는 비어 있어요</b> — 검토(threads_keyword_search)를
+      통과하기 전에는 Meta 가 내 글만 주는데, 내 글은 이 칸에서 빼요. 통과하면 따로 할 일 없이 남의 글이 쌓이기 시작해요.</div>`);
   $("#th-notice").innerHTML = out.join("");
+}
+
+// 쓰레드 연결 점검: 지금 왜 비어 있는지, 토큰에 무슨 권한이 담겼는지, Meta 가 보낸 원래 오류
+function checkHtml(c) {
+  const parts = [];
+  if (c.title) parts.push(`<b>${esc(c.title)}</b>`);
+  if (c.todo) parts.push(`<div>${esc(c.todo)}</div>`);
+  if (c.short_token) parts.push(`<div><b>이 토큰은 ${esc(new Date(c.expires_at).toLocaleString("ko-KR"))}에 끝나요.</b> 60일짜리 장기 토큰이 아니에요.</div>`);
+  if (!parts.length) return "";
+  const chips = c.scopes ? `<ul class="th-scopes">${c.scopes.map((s) =>
+    `<li class="${s.ok ? "" : "no"}">${s.ok ? "✓" : "✕"} ${esc(s.use)} <span class="muted">${esc(s.name)}</span></li>`).join("")}</ul>` : "";
+  const more = chips || c.raw ? `<details class="th-check" ${c.state === "review" ? "" : "open"}><summary>쓰레드 연결 점검 · ${esc(relTime(c.at))}</summary>
+    ${chips ? `<div class="muted">토큰에 담긴 권한</div>${chips}` : ""}
+    ${c.raw ? `<div class="muted">Meta 가 보낸 원문</div><code>${esc(c.raw)}</code>` : ""}</details>` : "";
+  return `<div class="${c.state === "review" || c.state === "ok" ? "th-yellow" : "notice bad"}">${parts.join("")}${more}</div>`;
 }
 
 function pillsHtml(withAdd) {

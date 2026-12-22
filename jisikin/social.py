@@ -57,8 +57,9 @@ MAX_FAILS = 3              # 한 곳에서 검색이 연속으로 이만큼 실�
 
 
 class SocialError(Exception):
-    def __init__(self, message: str, fatal: bool = False, reason: str = ""):
+    def __init__(self, message: str, fatal: bool = False, reason: str = "", raw: str = ""):
         super().__init__(message)
+        self.raw = raw  # 상대 서버가 보낸 원래 오류 (쓰레드: Meta 원문과 번호)
         self.fatal = fatal  # True 면 남은 검색도 같은 이유로 실패할 것 (키 오류, 할당량 소진 등)
         self.reason = reason  # 유튜브 API 오류 이유 (commentsDisabled, videoNotFound 등)
 
@@ -358,8 +359,11 @@ class ThreadsClient:
                 return {}
         err = _error_body(res)
         code, msg = err.get("code"), err.get("message") or res.reason
+        nums = "/".join(str(x) for x in (code, err.get("error_subcode")) if x)
+        raw = f"{msg} ({nums or res.status_code})".replace(self.token or "\0", "•••")[:300]
         if code == 190 or res.status_code == 401:
-            raise SocialError("쓰레드 토큰이 만료되었거나 올바르지 않습니다. [설정] > API 키에 새 토큰을 넣어 주세요.", fatal=True)
+            raise SocialError("쓰레드 토큰이 만료되었거나 올바르지 않습니다. [설정] > API 키에 새 토큰을 넣어 주세요.",
+                              fatal=True, reason="token", raw=raw)
         if code in (10, 200) or "permission" in str(msg).lower():
             perm = TH_PERMISSIONS.get(need, "threads_basic")
             what = {
@@ -368,11 +372,11 @@ class ThreadsClient:
             }.get(need, "쓰레드 사용")
             raise SocialError(
                 f"쓰레드 토큰에 {what} 권한({perm})이 없습니다. Meta 개발자 앱에서 권한을 추가한 뒤 토큰을 다시 발급해 주세요.",
-                fatal=True, reason="permission",
+                fatal=True, reason="permission", raw=raw,
             )
         if code in (4, 17, 32, 613) or res.status_code == 429:
             raise SocialError("쓰레드 검색 한도(24시간에 2,200회)에 걸렸습니다. 잠시 후 다시 시도합니다.", fatal=True)
-        raise SocialError(f"쓰레드 API 오류 ({res.status_code}): {msg}", reason=str(code or ""))
+        raise SocialError(f"쓰레드 API 오류 ({res.status_code}): {msg}", reason=str(code or ""), raw=raw)
 
     # --- 키워드 검색 (남의 글: Meta 앱 검토를 받기 전에는 내 글만 나옴)
     def search(self, query: str, since: datetime, limit: int, search_type: str = "RECENT") -> list[SocialPost]:
@@ -394,6 +398,11 @@ class ThreadsClient:
             if self.budget:
                 self.budget.record()
         return [p for p in (_th_post(d) for d in data.get("data") or []) if p]
+
+    def token_info(self) -> dict:
+        """이 토큰에 실제로 담긴 권한(scopes)과 만료 시각 (debug_token)."""
+        data = self._call("GET", f"{TH_API}/debug_token", {"input_token": self.token})
+        return data.get("data") or {}
 
     # --- 내 계정
     def me(self) -> dict:

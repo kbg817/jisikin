@@ -148,8 +148,11 @@
           <label>쓰레드 액세스 토큰<input name="THREADS_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="{{ ('저장됨 ' ~ masked.THREADS_ACCESS_TOKEN) if masked.THREADS_ACCESS_TOKEN else 'THAA...' }}"></label>
           <p class="how">
             <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">Meta 개발자 앱</a>
-            → 사용 사례 <b>Threads API</b> → 권한 <b>threads_basic, threads_keyword_search</b> → 장기 토큰 발급.
-            앱 검수 전에는 내 계정 글만 검색돼요. 토큰은 7일마다 자동으로 연장해요.
+            → 이용 사례 <b>Threads API 액세스</b> → 권한 7개 추가 → 장기 토큰 발급.
+            권한: <b>threads_basic, threads_keyword_search, threads_manage_insights, threads_read_replies,
+            threads_manage_replies, threads_content_publish, threads_profile_discovery</b>.
+            권한을 더 넣었으면 토큰도 새로 받아야 해요. 60일짜리 토큰은 7일마다 자동으로 연장해요.<br>
+            인기 글·댓글 달 글(남의 글)은 Meta <b>앱 검토</b>를 통과해야 보여요. 내 글·답글함·글 올리기는 검토 없이 돼요.
           </p>
           <div class="row-btns"><button class="btn primary small" type="submit">키 저장</button></div>
         </div>
