@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from jisikin.collector import collect, effective_interval, estimate_api_calls_per_day
+from jisikin.matcher import Matcher
 from jisikin.naver import NaverError, QuestionDetail, RawQuestion
 from jisikin.storage import Store, now_kst, priority
 
@@ -165,6 +166,50 @@ def test_priority_prefers_unanswered_and_recent():
     assert fresh_zero > old_many
     unknown_date = priority({**base, "answer_count": 0}, now)
     assert fresh_zero > unknown_date  # 작성일이 확인된 최신 질문이 우선
+
+
+def test_priority_puts_just_asked_first():
+    """방금 올라온 질문이 관련도·답변 수보다 먼저. 같은 시간대 안에서만 나머지 점수로 가른다."""
+    now = now_kst().replace(hour=15, minute=0, second=0, microsecond=0)
+
+    def p(minutes, **kw):
+        at = (now - timedelta(minutes=minutes)).isoformat()
+        return priority({"score": 2, "answer_count": 0, "reward": None, "asked_at": at, "first_seen": at, **kw}, now)
+
+    ages = [10, 45, 120, 300, 60 * 20, 60 * 60, 60 * 24 * 5]
+    plain = [p(m, answer_count=6) for m in ages]  # 새 질문일수록 불리한 조건을 줘도
+    best = [p(m, score=999, reward=100) for m in ages]  # 더 오래된 '아주 좋은' 질문보다 위
+    assert all(plain[i] > best[i + 1] for i in range(len(ages) - 1))
+    # 같은 시간대: 답변 없는 것, 관련도 높은 것이 위
+    assert p(20) > p(5, answer_count=3)
+    assert p(20, score=8) > p(5, score=2)
+
+
+def test_priority_with_unclear_time():
+    now = now_kst().replace(hour=15, minute=0, second=0, microsecond=0)
+    base = {"score": 3, "answer_count": 0, "reward": None}
+    ago = lambda m: (now - timedelta(minutes=m)).isoformat()  # noqa: E731
+    midnight = now.replace(hour=0).isoformat()
+    # 날짜만 아는 오늘 질문은 찾은 시각으로 본다 (15시간 전 글로 밀리지 않게)
+    today = priority({**base, "asked_at": midnight, "first_seen": ago(5)}, now)
+    assert today == priority({**base, "asked_at": ago(5), "first_seen": ago(5)}, now)
+    # 며칠 전 날짜인데 방금 찾은 옛 질문은 올라오지 않는다
+    old = priority({**base, "asked_at": (now.replace(hour=0) - timedelta(days=5)).isoformat(), "first_seen": ago(5)}, now)
+    # 작성일을 모르면 '하루 안'까지만
+    unknown = priority({**base, "asked_at": None, "first_seen": ago(5)}, now)
+    assert priority({**base, "asked_at": ago(300), "first_seen": ago(300)}, now) > unknown > old
+
+
+def test_list_shows_just_asked_first(example_cfg):
+    store = Store(":memory:")
+    now = now_kst()
+    for doc_id, title, minutes in ((1, "신점 재회 헤어진 남친 연락 올까요", 200), (2, "신점 어디가 좋아요", 10)):
+        q = rq(doc_id, title)
+        q.asked_at, q.answer_count = now - timedelta(minutes=minutes), 0
+        store.upsert_raw(q, "검색:신점")
+    store.classify(Matcher(example_cfg.products))
+    rows = store.list_questions(now=now)
+    assert [r["doc_id"] for r in rows] == ["2", "1"] and rows[0]["score"] < rows[1]["score"]
 
 
 def test_purge_keeps_answered(example_cfg):

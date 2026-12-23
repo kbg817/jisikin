@@ -1584,9 +1584,22 @@ def _row_to_dict(row: sqlite3.Row, json_keys: tuple[str, ...] = ("sources", "cat
     return d
 
 
+# 지식iN 새 질문은 올라온 지 얼마 안 된 것이 먼저다 — 질문자가 아직 보고 있을 때 답해야 내 답변을 읽는다.
+# 시간대(이 시간 안에 올라온 질문끼리 한 묶음)로 먼저 나누고, 같은 시간대 안에서만 답변 수·관련도·내공을 본다.
+FRESH_HOURS = (0.5, 1, 3, 6, 24, 72)
+FRESH_WEIGHT = 100  # 한 시간대 차이. 나머지 점수를 다 합쳐도 이보다 작아야 한다
+MAX_MATCH_POINTS = 50
+
+
+def _fresh_level(at: datetime, now: datetime) -> int:
+    """30분 안 6 · 1시간 안 5 · 3시간 안 4 · 6시간 안 3 · 하루 안 2 · 사흘 안 1 · 그 이전 0."""
+    age_h = (now - at).total_seconds() / 3600
+    return sum(age_h < h for h in FRESH_HOURS)
+
+
 def priority(q: dict, now: datetime) -> float:
-    """추천순 정렬 점수: 관련도 + 답변이 적을수록 + 최근일수록 + 내공."""
-    p = float(q.get("score") or 0)
+    """'답하기 좋은 순' 점수: 방금 올라온 질문 먼저 → 같은 시간대 안에서 관련도 + 답변이 적을수록 + 내공."""
+    p = min(float(q.get("score") or 0), MAX_MATCH_POINTS)
     ac = q.get("answer_count")
     if ac is None:
         p += 1
@@ -1598,26 +1611,19 @@ def priority(q: dict, now: datetime) -> float:
         p += 1
     elif ac >= 5:
         p -= 1
-    asked = from_iso(q.get("asked_at"))
-    if asked:
-        age_h = (now - asked).total_seconds() / 3600
-        if age_h < 1:
-            p += 3
-        elif age_h < 6:
-            p += 2
-        elif age_h < 24:
-            p += 1
-        elif age_h > 24 * 7:
-            p -= 1
-    else:
-        # 작성일을 아직 모르면(상세 미수집) 처음 본 시각으로 약하게만 가산
-        # — 첫 수집 때 한꺼번에 들어온 옛 질문이 맨 위로 올라오지 않게
-        seen = from_iso(q.get("first_seen"))
-        if seen and (now - seen).total_seconds() < 6 * 3600:
-            p += 1
     if (q.get("reward") or 0) > 0:
         p += 1
-    return p
+    asked, seen = from_iso(q.get("asked_at")), from_iso(q.get("first_seen"))
+    if asked:
+        asked = asked.astimezone(KST)
+        if seen and (asked.hour, asked.minute, asked.second) == (0, 0, 0) and seen.astimezone(KST).date() == asked.date():
+            asked = seen  # 날짜만 아는 질문(0시로 저장됨)을 그날 찾았으면 찾은 시각으로 본다
+        level = _fresh_level(asked, now)
+    else:
+        # 작성일을 아직 모르면(상세 미수집) '하루 안'까지만 쳐준다
+        # — 첫 수집 때 한꺼번에 들어온 옛 질문이 맨 위로 올라오지 않게
+        level = min(2, _fresh_level(seen, now)) if seen else 0
+    return level * FRESH_WEIGHT + p
 
 
 def social_priority(post: dict, now: datetime) -> float:
