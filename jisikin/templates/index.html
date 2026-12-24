@@ -72,6 +72,7 @@
   </div>
 </header>
 
+<nav class="channels" id="channels" aria-label="채널" hidden></nav>
 <nav class="pills" id="tabs" aria-label="제품"></nav>
 <div class="chips" id="chips"></div>
 
@@ -84,16 +85,6 @@
     <button type="button" class="kpi" data-v="unknown"><span class="k-label">확인 전</span><b class="k-num" data-n="unknown">-</b><span class="k-sub" data-sub="unknown"></span></button>
   </div>
   <div class="filters">
-    <label class="sel">채널
-      <select id="r-platform">
-        <option value="">모든 채널</option>
-        <option value="kin">지식iN</option>
-        <option value="cafe">카페</option>
-        <option value="youtube">유튜브</option>
-        <option value="threads">쓰레드</option>
-        <option value="clip">네이버 클립</option>
-      </select>
-    </label>
     <label class="sel" id="r-by-wrap" hidden>한 사람 <select id="r-by"></select></label>
     <span class="muted" id="results-count"></span>
   </div>

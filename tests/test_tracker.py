@@ -12,10 +12,13 @@ from jisikin.tracker import (
     GONE,
     MISSING,
     NO_TEXT,
+    NOT_OPEN,
     VISIBLE,
+    UnreadableKin,
     check_answers,
     check_kin_page,
     check_youtube,
+    explain_unreadable,
     same_text,
     search_phrase,
     text_found,
@@ -141,6 +144,72 @@ def test_youtube_quota_stops_remaining(store_with_work, example_cfg):
                       youtube=yt, log=lambda m: None)
     assert len(yt.calls) == 1 and s.skipped >= 2
     assert store_with_work.recent_runs(1, mode="track")[0]["fetched"] == s.checked
+
+
+QUESTION = "<title>아기 이름 봐주세요 : 지식iN</title><div class='c-heading'>아기 이름 봐주세요</div>"
+
+
+def test_explain_unreadable_kin_page():
+    """답변을 못 읽은 페이지: 삭제·답변 없음·로그인·차단을 가려낸다."""
+    title = "아기 이름 봐주세요"
+    # 경고창만 뜨는 삭제 화면, 신고로 가려진 화면 → 확실히 삭제
+    assert explain_unreadable("<script>alert('삭제되었거나 존재하지 않는 질문입니다.');history.back();</script>", title) == {"state": GONE}
+    assert explain_unreadable("<body>신고에 의해 게시가 중단된 글입니다.</body>", title) == {"state": GONE}
+
+    def why(html, title=title):
+        with pytest.raises(UnreadableKin) as e:
+            explain_unreadable(html, title)
+        return e.value
+
+    assert why(f"<body>{QUESTION}</body>").guess["state"] == MISSING  # 질문은 있는데 답변이 하나도 없음
+    assert why(f"<body>{QUESTION}<p>지난번 질문은 삭제된 것 같아요</p></body>").guess["state"] == MISSING  # 본문의 '삭제된' 에 속지 않음
+    assert why("<title>지식iN</title><body>홈</body>").guess == {"state": GONE, "note": NOT_OPEN}
+    # 짐작하지 않는 경우: 로그인·차단·제목을 모름
+    assert "로그인" in str(why("<body>로그인이 필요한 서비스입니다</body>")) and why("<body>성인 인증이 필요합니다</body>").guess is None
+    assert "막아" in str(why("<body>비정상적인 접근이 감지되었습니다</body>")) and why("<body>자동입력 방지 문자</body>").guess is None
+    assert why("<title>지식iN</title>", "(제목 확인 중)").guess is None
+
+
+def _kin_store(tmp_path, n):
+    from jisikin.naver import RawQuestion
+
+    store = Store(tmp_path / "kin.sqlite")
+    for i in range(n):
+        store.upsert_raw(RawQuestion(doc_id=str(i), url=f"https://kin/{i}", title="아기 이름 봐주세요"), "작명")
+        store.set_status(str(i), "answered", by="kim")
+        store.save_draft_edit(str(i), MINE)
+    return store
+
+
+def test_unreadable_questions_settled_when_others_are_fine(tmp_path, example_cfg):
+    store = _kin_store(tmp_path, 12)
+    pages = {f"https://kin/{i}": kin_page([(MINE, False)]) for i in range(12)}
+    pages["https://kin/0"] = f"<body>{QUESTION}</body>"
+    pages["https://kin/1"] = "<title>지식iN</title>"
+    s = check_answers(example_cfg, store, naver=FakeNaver(pages), log=lambda m: None)
+    checks = store.latest_answer_checks()
+    assert checks["0"]["state"] == MISSING and checks["1"]["state"] == GONE and checks["1"]["note"] == NOT_OPEN
+    assert not s.errors and s.visible == 10 and s.checked == 12
+
+    # 두 번째에는 제대로 열리면 그 결과를 쓴다
+    class Flaky(FakeNaver):
+        def _get_html(self, url):
+            page = super()._get_html(url)
+            if url == "https://kin/0":
+                self.pages[url] = kin_page([(MINE, False)])
+            return page
+
+    check_answers(example_cfg, store, naver=Flaky(pages), log=lambda m: None)
+    assert store.latest_answer_checks()["0"]["state"] == VISIBLE
+
+
+def test_many_unreadable_questions_mean_page_changed(tmp_path, example_cfg):
+    """못 읽은 질문이 많으면 네이버 화면이 바뀐 것일 수 있으니 '안 보임'으로 적지 않는다."""
+    store = _kin_store(tmp_path, 6)
+    pages = {f"https://kin/{i}": f"<body>{QUESTION}</body>" if i < 3 else kin_page([(MINE, False)]) for i in range(6)}
+    s = check_answers(example_cfg, store, naver=FakeNaver(pages), log=lambda m: None)
+    checks = store.latest_answer_checks()
+    assert set(checks) == {"3", "4", "5"} and len(s.errors) == 3 and "받은 화면" in s.errors[0]
 
 
 class FakeYouTubeApi:

@@ -185,6 +185,17 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .more-pop .sel { justify-content: space-between; }
 
 /* 제품 알약 · 카테고리 */
+.channels { display: flex; flex-wrap: wrap; gap: 8px; }
+.channels[hidden] { display: none; }
+.ch-btn {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px;
+  border-radius: 10px; border: 1px solid var(--line2); background: var(--panel);
+  font-size: 15px; font-weight: 700; color: var(--text); cursor: pointer; white-space: nowrap;
+}
+.ch-btn:hover { border-color: var(--faint); }
+.ch-btn .n { color: var(--muted); font-weight: 500; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ch-btn.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+.ch-btn.on .n { color: inherit; }
 .pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .tab {
   display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px;
@@ -621,10 +632,10 @@ textarea.config {
   .tools .seg button { flex: 1; min-height: 38px; padding: 0 6px; }
   .tools .search { flex: 1; }
   .search input { width: 100%; }
-  .pills, .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px; }
-  .pills::-webkit-scrollbar, .chips::-webkit-scrollbar { display: none; }
+  .channels, .pills, .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px; }
+  .channels::-webkit-scrollbar, .pills::-webkit-scrollbar, .chips::-webkit-scrollbar { display: none; }
   .chips { margin-top: -4px; }
-  .tab, .chip { flex: none; }
+  .ch-btn, .tab, .chip { flex: none; }
   .row { padding: 14px 16px 14px 22px; }
   .unseen-dot { left: 8px; }
   .thumb { width: 96px; }
