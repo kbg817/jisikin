@@ -1206,7 +1206,7 @@ function resultState(i) {
   if (c.state === "missing") return ["st-bad", "안 보임", i.platform === "kin" ? `${esc(c.note || "질문에 내 답변이 없어요")} · 삭제·숨김 의심` : "공개 댓글에 없어요 · 삭제·숨김 의심"];
   if (c.state === "gone") return ["st-bad", c.note ? "원글 안 열림" : "원글 삭제됨", esc(c.note || "")];
   if (c.state === "comments_off") return ["st-bad", "댓글 막힘", ""];
-  if (c.state === "no_text") return ["st-none", "확인 불가", "올린 내용이 있어야 찾을 수 있어요"];
+  if (c.state === "no_text") return ["st-none", "확인 불가", esc(c.note || "올린 내용이 있어야 찾을 수 있어요")];
   return ["st-none", esc(c.state), ""];
 }
 

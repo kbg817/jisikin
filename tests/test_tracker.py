@@ -299,6 +299,55 @@ def test_one_hidden_video_does_not_stop_the_rest():
     assert e.value.fatal and api.asked == ["relevance"]
 
 
+def _brand_store(tmp_path, done):
+    store = Store(tmp_path / "brand.sqlite")
+    store.upsert_social(SocialPost(platform="youtube", post_id="yt:v", url="https://y/v", title="재회 타로"), "q")
+    with store._conn() as c:
+        c.execute("UPDATE social_posts SET product='sinui' WHERE post_id='yt:v'")
+    store.set_social_status("yt:v", "answered", by="kim")
+    with store._conn() as c:
+        c.execute("UPDATE social_posts SET status_changed_at=? WHERE post_id='yt:v'", (iso(done),))
+    return store
+
+
+def test_comment_without_saved_text_is_found_by_brand(tmp_path, example_cfg):
+    """내용을 저장하지 않은 유튜브 댓글: 제품 이름 + 올린 시각으로 찾고, 찾은 내용으로 다음부터 확인한다."""
+    done = now_kst() - timedelta(days=10)
+    ours = "저도 비슷했는데 신의소리에서 상담받고 마음이 편해졌어요"
+    comments = [("신의 소리 같은 리딩이네요 소름", done - timedelta(days=30)), ("신의소리 최고라는 다른 사람 댓글", done + timedelta(hours=20)),
+                (ours, done - timedelta(minutes=4)), ("영상 잘 봤어요 감사합니다", done)]
+    store = _brand_store(tmp_path, done)
+    run = lambda api: check_answers(example_cfg, store, naver=FakeNaver({}), youtube=YouTubeClient("k", session=api), log=lambda m: None)  # noqa: E731
+    run(FakeYouTubeApi(search=comments, relevance=comments))
+    got = store.latest_answer_checks()["yt:v"]
+    assert (got["state"], got["rank"]) == (VISIBLE, 3) and "신의소리" in got["note"]
+    assert store.get_social("yt:v")["draft"] == ours
+    # 다음 확인에서 그 댓글이 사라지면 이제는 '안 보임'
+    run(FakeYouTubeApi(relevance=comments[:1] + comments[3:]))
+    assert store.latest_answer_checks()["yt:v"]["state"] == MISSING
+
+
+def test_brand_search_falls_back_and_does_not_guess(tmp_path, example_cfg):
+    done = now_kst() - timedelta(days=10)
+    store = _brand_store(tmp_path, done)
+    run = lambda api: check_answers(example_cfg, store, naver=FakeNaver({}), youtube=YouTubeClient("k", session=api), log=lambda m: None)  # noqa: E731
+    # 그 말이 없거나 다른 때 쓴 댓글뿐이면 '안 보임'이 아니라 '확인 불가'
+    others = [("신의 소리 같아요 소름", done - timedelta(days=9)), ("영상 잘 봤어요", done)]
+    s = run(FakeYouTubeApi(search=others, newest=[others]))
+    got = store.latest_answer_checks()["yt:v"]
+    assert got["state"] == NO_TEXT and "못 찾았어요" in got["note"] and not s.missing and not store.get_social("yt:v")["draft"]
+    # 일주일 안에는 다시 묻지 않는다
+    api = FakeYouTubeApi()
+    run(api)
+    assert api.asked == []
+    # 일주일 뒤: 검색이 오류여도 최신 댓글을 훑어서 찾는다
+    with store._conn() as c:
+        c.execute("UPDATE answer_checks SET checked_at=?", (iso(now_kst() - timedelta(days=8)),))
+    run(FakeYouTubeApi(newest=[_others(1), [("신의 소리에서 상담받았어요", done)]]))
+    got = store.latest_answer_checks()["yt:v"]
+    assert got["state"] == VISIBLE and store.get_social("yt:v")["draft"] == "신의 소리에서 상담받았어요"
+
+
 def test_next_track_time(tmp_path):
     shutil.copyfile(EXAMPLE_CONFIG_PATH, tmp_path / "config.yaml")
     state = AppState(tmp_path / "config.yaml", tmp_path / "db.sqlite", env_path=tmp_path / ".env")
