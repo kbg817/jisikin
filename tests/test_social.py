@@ -5,7 +5,9 @@ import pytest
 
 from jisikin.config import EXAMPLE_CONFIG_PATH, parse_config
 from jisikin.drafter import build_social_prompt
+from jisikin.matcher import Matcher
 from jisikin.migrations import _SOCIAL_RE, _social
+from jisikin.naver import RawQuestion
 from jisikin.social import (
     SocialError,
     SocialPost,
@@ -343,3 +345,27 @@ def test_old_db_gets_shorts_columns(tmp_path):
     store = Store(db)
     store.upsert_social(_post("yt:1", title="x", duration=10, is_short=True), "q")
     assert store.get_social("yt:1")["is_short"] == 1
+
+
+def test_search_box_ignores_spacing(example_cfg):
+    """찾기 칸: '재회주파수' 로 '재회 주파수' 도 나오고, 짧은 말은 다른 낱말에 걸리지 않는다."""
+    store = Store(":memory:")
+    titles = {"yt:1": "재회 주파수 528hz", "yt:2": "재회주파수 후기", "yt:3": "타로 조건 선택 이야기", "yt:4": "타로 건선 100% 이야기", "yt:5": "타로 1000 이야기"}
+    for pid, title in titles.items():
+        store.upsert_social(SocialPost(platform="youtube", post_id=pid, url="https://e.com", title=title, published_at=now_kst()), "q")
+    store.classify_social(social_matcher(example_cfg), list(titles))
+    find = lambda q: sorted(r["post_id"] for r in store.list_social("youtube", query=q, include_low=True))  # noqa: E731
+    assert find("재회주파수") == find("재회 주파수") == find("재회  주파 수") == ["yt:1", "yt:2"]
+    assert find("건선") == ["yt:4"]  # '조건 선택' 은 아님
+    assert find("100%") == ["yt:4"]  # % 도 글자 그대로
+    assert find("없는말") == []
+
+
+def test_search_box_ignores_spacing_in_questions(example_cfg):
+    store = Store(":memory:")
+    for i, title in enumerate(("키 크는 법 알려주세요", "키크는법 있나요", "신점 후기"), 1):
+        store.upsert_raw(RawQuestion(doc_id=str(i), url="https://e.com", title=title), "검색")
+    store.classify(Matcher(example_cfg.products))
+    find = lambda q: sorted(r["doc_id"] for r in store.list_questions(query=q))  # noqa: E731
+    assert find("키크는법") == find("키 크는 법") == ["1", "2"]
+    assert find("키 크") == ["1", "2"]

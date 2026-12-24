@@ -246,6 +246,21 @@ def from_iso(value: str | None) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=KST)
 
 
+def _text_search(query: str, columns: tuple[str, ...]) -> tuple[str, list[str]]:
+    """찾기 칸: 띄어쓰기는 달라도 찾는다 ('재회주파수' ↔ '재회 주파수').
+
+    두 글자 이하는 붙어 있는 것만 — '건선' 으로 '조건 선택' 이 나오지 않게.
+    """
+    like = lambda t: "%" + re.sub(r"([\\%_])", r"\\\1", t) + "%"  # noqa: E731
+    packed = re.sub(r"\s+", "", query)
+    if len(packed) > 2:
+        cols, words = [f"REPLACE({c}, ' ', '')" for c in columns], [packed]
+    else:
+        cols, words = list(columns), list(dict.fromkeys([query.strip(), packed]))
+    cond = " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in cols for _ in words)
+    return f"({cond})", [like(w) for _ in cols for w in words]
+
+
 class Store:
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -947,8 +962,9 @@ class Store:
             where.append("(asked_at IS NULL OR asked_at >= ?)")
             args.append(iso(now - timedelta(days=max_age_days)))
         if query:
-            where.append("(title LIKE ? OR body LIKE ? OR snippet LIKE ?)")
-            args += [f"%{query}%"] * 3
+            cond, cond_args = _text_search(query, ("title", "body", "snippet"))
+            where.append(cond)
+            args += cond_args
         sql, sel_args = "SELECT * FROM questions", []
         if seen_by is not None:
             sql = f"SELECT *, {_SEEN_SQL} AS seen FROM questions"
@@ -1353,8 +1369,9 @@ class Store:
             where.append("COALESCE(published_at, first_seen) >= ?")
             args.append(iso(now - timedelta(days=max_age_days)))
         if query:
-            where.append("(title LIKE ? OR body LIKE ? OR author LIKE ?)")
-            args += [f"%{query}%"] * 3
+            cond, cond_args = _text_search(query, ("title", "body", "author"))
+            where.append(cond)
+            args += cond_args
         sql = ("SELECT * FROM social_posts WHERE " + " AND ".join(where)
                + " ORDER BY COALESCE(published_at, first_seen) DESC LIMIT 2000")
         with self._conn() as c:

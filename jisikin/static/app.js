@@ -58,11 +58,19 @@ const isTodo = (q) => !!q && (q.status === "new" || q.status === "opened");
 const myName = () => (meta?.auth ? meta.user.username : "");
 
 // ---------------------------------------------------------------- 유틸
+// 찾기 칸 글자는 기억하지 않는다 — 전에 쓴 글자가 남아서 글이 안 보이는 일이 없게
+const NO_SEARCH = { q: "", sQ: "" };
 function loadFilters() {
   try { Object.assign(state, JSON.parse(localStorage.getItem(STORE_KEY) || "{}")); } catch (e) { /* 무시 */ }
+  Object.assign(state, NO_SEARCH);
 }
 function saveFilters() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* 무시 */ }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ ...state, ...NO_SEARCH })); } catch (e) { /* 무시 */ }
+}
+function clearSearch() {
+  Object.assign(state, NO_SEARCH);
+  $("#f-q").value = "";
+  $("#s-q").value = "";
 }
 
 async function api(path, body) {
@@ -211,6 +219,7 @@ function switchView(v) {
   if (!VIEWS[v] || v === state.view) return;
   state.view = v;
   if (v === "feed" || v === "exposure") state.kinView = v;
+  clearSearch();
   saveFilters();
   selectedId = null;
   items = [];
@@ -608,11 +617,18 @@ function emptyHtml() {
     }
     return `<div class="empty">아직 확인 기록이 없어요.<br><span class="muted">[새로고침]을 누르면 검색어마다 지금 위에 뜨는 지식iN 글을 찾아와요.</span></div>`;
   }
+  const word = (isSocial() ? state.sQ : state.q).trim();
+  if (word) {
+    const what = state.view === "youtube" ? "영상" : isSocial() ? "글" : "질문";
+    return `<div class="empty"><div class="big">'${esc(word)}' 찾기 결과가 없어요</div>
+      <span class="muted">찾기 칸에 글자가 있으면 그 글자가 들어간 ${what}만 보여요.</span><br>
+      <button type="button" class="btn" data-clear-search>찾기 글자 지우기</button></div>`;
+  }
   if (isSocial()) {
     const view = state.view;
     const name = view === "youtube" ? "영상" : "글";
     if (!meta.social.platforms[view] && view !== "cafe") return `<div class="empty">아직 찾아온 ${name}이 없어요.<br><span class="muted">키를 넣으면 여기에 쌓여요.</span></div>`;
-    if (state.sStatus === "todo" && !state.sQ) {
+    if (state.sStatus === "todo") {
       const auto = view === "cafe"
         ? (meta.cafe.interval_minutes ? `새 글은 ${meta.cafe.interval_minutes}분마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새로 찾아와요.")
         : meta.social.interval_hours ? `새 ${name}은 ${meta.social.interval_hours}시간마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새로 찾아와요.";
@@ -620,10 +636,10 @@ function emptyHtml() {
     }
     return `<div class="empty">해당하는 ${name}이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
   }
-  if (state.status === "todo" && state.unseen && !state.q) {
+  if (state.status === "todo" && state.unseen) {
     return `<div class="empty"><div class="big">안 본 질문을 다 봤어요</div><span class="muted">[안 본 글만]을 끄면 본 글도 다시 보여요.</span></div>`;
   }
-  if (state.status === "todo" && !state.q) {
+  if (state.status === "todo") {
     return `<div class="empty"><div class="big">🎉 할 일을 다 끝냈어요</div><span class="muted">${meta.interval ? `새 질문은 ${meta.interval}분마다 자동으로 찾아와요.` : "[새로고침]을 누르면 새 질문을 찾아와요."}</span></div>`;
   }
   return `<div class="empty">해당하는 질문이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
@@ -1402,6 +1418,11 @@ function setResultState(v) {
 document.addEventListener("click", async (ev) => {
   // 열린 [보기 설정]은 바깥을 누르면 닫힘
   $$("details.more[open]").forEach((d) => { if (!d.contains(ev.target)) d.open = false; });
+  if (ev.target.closest("[data-clear-search]")) {
+    clearSearch();
+    loadList().catch((e) => toast(e.message));
+    return;
+  }
   const close = ev.target.closest("[data-dismiss]");
   if (close) {
     dismiss(close.dataset.dismiss);
