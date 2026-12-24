@@ -2,7 +2,7 @@
 
 어떤 답변/댓글이 '내 것'인지는 [완료]를 누를 때 저장된 최종 글(초안 칸 내용)로 찾는다.
 계정 이름이 바뀌어도 상관없고, 올리면서 조금 고친 정도는 비슷한 글로 인정한다.
-저장된 내용이 없는 유튜브 댓글은 제품 이름이 들어 있고 [완료]를 누른 무렵에 올라온 댓글을 찾아 그 내용을 저장한다.
+저장된 내용이 없으면 제품 이름(예: 신의소리)이 들어 있는 답변·댓글을 찾아 그 내용을 저장한다.
 
 - 지식iN: 질문 페이지를 열어 내 답변 문장이 페이지에 있는지 + 채택 여부 + 답변 중 몇 번째인지·좋아요 수
           (좋아요 많은 답변이 위로 가므로, 다른 업체 답변에 밀렸는지 매일 본다)
@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import copy
 import re
 import time
 from dataclasses import dataclass, field
@@ -24,7 +25,7 @@ from bs4 import BeautifulSoup
 
 from .collector import make_client
 from .config import AppConfig, youtube_key
-from .naver import UNKNOWN_TITLE, NaverClient, NaverError, _parse_answer_count
+from .naver import UNKNOWN_TITLE, NaverClient, NaverError, _parse_answer_count, parse_korean_datetime
 from .social import SocialError, YouTubeBudget, YouTubeClient
 from .storage import Store, from_iso, now_kst
 
@@ -297,7 +298,83 @@ def explain_unreadable(html: str, title: str) -> dict:
     if len(name) < 4:
         raise UnreadableKin(message)
     # 질문은 보이는데 답변이 하나도 없음 = 내 답변도 없음 / 질문 제목조차 없음 = 질문이 안 열림
-    raise UnreadableKin(message, {"state": MISSING, "note": "질문에 답변이 하나도 없어요"} if has_question else {"state": GONE, "note": NOT_OPEN})
+    raise UnreadableKin(message, {"state": MISSING, "note": NO_ANSWERS} if has_question else {"state": GONE, "note": NOT_OPEN})
+
+
+# --- 올린 내용이 저장되지 않은 답변: 제품 이름(예: 신의소리)이 들어 있는 답변 칸 찾기
+_KIN_COMMENTS = "[class*='c-opinion'], ._commentListArea"   # 답변 아래에 다른 사람이 단 댓글
+_KIN_BODY = "._endContentsText"                             # 답변 본문
+NO_ANSWERS = "질문에 답변이 하나도 없어요"
+
+
+def _plain(el) -> str:
+    """답변 본문 글자 (문단은 줄바꿈으로)."""
+    el = copy.copy(el)
+    for br in el.find_all("br"):
+        br.replace_with("\n")
+    for block in el.find_all(["p", "div", "li"]):
+        block.append("\n")
+    text = re.sub(r"[ \t\r\xa0\u200b\ufeff]+", " ", el.get_text(""))
+    return re.sub(r" ?\n[ \n]*\n ?", "\n\n", re.sub(r" ?\n ?", "\n", text)).strip()[:10000]
+
+
+def find_kin_by_brand(items: list, brand: str, done: datetime | None) -> tuple[object, str, int] | None:
+    """brand 가 들어 있는 답변 → (답변 칸, 본문, 그런 답변 수). 여러 개면 [완료]를 누른 때와 가장 가까운 것.
+    '신의 소리 같아요'처럼 띄어 쓴 말은 남이 쓴 것일 수 있어, 올린 날짜가 [완료] 무렵일 때만 내 것으로 본다."""
+    key = normalize(brand)
+    if not key:
+        return None
+    hits = []
+    for el in items:
+        part = copy.copy(el)
+        for tag in part.select(_KIN_COMMENTS):
+            tag.decompose()
+        whole = part.get_text(" ", strip=True)
+        if key not in normalize(whole):
+            continue
+        body = part.select_one(_KIN_BODY)
+        if body is not None:
+            text = _plain(body.extract())
+        else:  # 본문 칸을 못 알아보면 버튼만 빼고
+            for tag in part.find_all("button"):
+                tag.decompose()
+            text = _plain(part)
+        when = parse_korean_datetime(part.get_text(" ", strip=True))
+        if brand not in whole and not (when and done and done - DONE_MARGIN <= when <= done + timedelta(days=1)):
+            continue
+        hits.append((abs(when - done) if when and done else timedelta.max, el, text))
+    if not hits:
+        return None
+    _, el, text = min(hits, key=lambda h: h[0])
+    return el, text, len(hits)
+
+
+def check_kin_by_brand(html: str, item: dict, client=None) -> dict:
+    """저장된 내용 없이 [완료]한 질문. 찾으면 found 에 답변 내용을 담는다.
+    못 찾아도 '안 보임'이 아니라 '확인 불가' — 그 말이 없는 답변일 수 있다."""
+    brand = item["brand"]
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    items = _answer_items(soup)
+    if not items:
+        if _GONE_RE.search(soup.get_text(" ", strip=True)):
+            return {"state": GONE}
+        count = _parse_answer_count(soup)
+        if count == 0:
+            return {"state": MISSING, "note": NO_ANSWERS}
+        if count is None:
+            return explain_unreadable(html, item.get("title") or "")
+    hit = find_kin_by_brand(items, brand, from_iso(item.get("status_changed_at")))
+    if hit is None:
+        return {"state": NO_TEXT, "note": f"'{brand}' 말이 있는 내 답변을 못 찾았어요"}
+    el, text, count = hit
+    note = f"'{brand}' 말로 찾은 답변" + (f" (같은 말이 있는 답변 {count}개)" if count > 1 else "")
+    res = {"state": VISIBLE, "adopted": bool(_ADOPTED_RE.search(el.get_text(" ", strip=True))), "note": note}
+    if _pieces(text):
+        res["found"] = text
+        res.update(kin_answer_position(html, text, client))
+    return res
 
 
 def check_kin(client: NaverClient, item: dict) -> dict:
@@ -307,6 +384,8 @@ def check_kin(client: NaverClient, item: dict) -> dict:
         if "404" in str(e):
             return {"state": GONE}
         raise
+    if not (item.get("draft") or "").strip() and item.get("brand"):
+        return check_kin_by_brand(html, item, client)
     state, adopted = check_kin_page(html, item["draft"])
     if state == ERROR:
         return explain_unreadable(html, item.get("title") or "")
@@ -399,16 +478,16 @@ def _check_newest(client: YouTubeClient, item: dict, note: str) -> dict:
     return {"state": MISSING}
 
 
-# --- 올린 내용이 저장되지 않은 유튜브 댓글: 제품 이름(예: 신의소리)으로 찾기
+# --- 올린 내용이 저장되지 않은 글: 제품 이름(예: 신의소리)으로 찾기
 BRAND_BEFORE = timedelta(days=3)   # [완료]를 누르기 전 이만큼 ~
 BRAND_AFTER = timedelta(days=1)    # 누른 뒤 이만큼 사이에 올라온 댓글만 내 것으로 본다
 BRAND_PAGES = 5
 BRAND_RETRY = timedelta(days=7)    # 못 찾은 글은 일주일에 한 번만 다시 찾는다 (유튜브 사용량 아끼기)
-MAX_BRAND_LOOKUPS = 200            # 한 번 확인할 때 최대 몇 개까지
+MAX_BRAND_LOOKUPS = {"youtube": 200, "kin": 1000}  # 한 번 확인할 때 최대 몇 개까지 (나머지는 다음 확인 때)
 
 
 def brand_word(cfg: AppConfig, product_id: str | None) -> str:
-    """댓글에서 찾을 말 = 제품 이름의 첫 낱말 ('닥사렌 모각크림' → '닥사렌')."""
+    """답변·댓글에서 찾을 말 = 제품 이름의 첫 낱말 ('닥사렌 모각크림' → '닥사렌')."""
     p = next((p for p in cfg.products + cfg.paused if p.id == product_id), None)
     return p.name.split()[0] if p and p.name.split() else ""
 
@@ -444,27 +523,28 @@ def find_by_brand(client: YouTubeClient, item: dict, brand: str) -> dict | None:
     return pick(seen)
 
 
-def check_youtube_by_brand(client: YouTubeClient, item: dict, brand: str) -> tuple[dict, str]:
-    """→ (확인 결과, 찾은 댓글 내용). 못 찾아도 '안 보임'이 아니라 '확인 불가' — 그 말이 없는 댓글일 수 있다."""
+def check_youtube_by_brand(client: YouTubeClient, item: dict) -> dict:
+    """찾으면 found 에 댓글 내용을 담는다. 못 찾아도 '안 보임'이 아니라 '확인 불가' — 그 말이 없는 댓글일 수 있다."""
+    brand = item["brand"]
     try:
         found = find_by_brand(client, item, brand)
     except SocialError as e:
         if e.reason == "commentsDisabled":
-            return {"state": COMMENTS_OFF}, ""
+            return {"state": COMMENTS_OFF}
         if e.reason in ("videoNotFound", "notFound"):
-            return {"state": GONE}, ""
+            return {"state": GONE}
         raise
     if found is None:
-        return {"state": NO_TEXT, "note": f"'{brand}' 말이 있는 내 댓글을 못 찾았어요"}, ""
+        return {"state": NO_TEXT, "note": f"'{brand}' 말이 있는 내 댓글을 못 찾았어요"}
     note = f"'{brand}' 말로 찾은 댓글"
-    res = {"state": VISIBLE, "likes": found["likes"], "replies": found["replies"], "note": note}
+    res = {"state": VISIBLE, "likes": found["likes"], "replies": found["replies"], "note": note, "found": found["text"]}
     try:
         full = check_youtube(client, {**item, "draft": found["text"]})  # 인기 순위까지
         if full["state"] == VISIBLE and full.get("rank"):
             res["rank"] = full["rank"]
     except SocialError:
         pass  # 댓글은 이미 찾았으니 순위만 다음에
-    return res, found["text"]
+    return res
 
 
 # ---------------------------------------------------------------- 실행
@@ -496,7 +576,7 @@ def check_answers(
         items.sort(key=lambda i: (last.get(i["item_id"]) or {}).get("checked_at") or "")
         stop = {"kin": False, "youtube": youtube is None}
         unreadable: list[tuple[dict, UnreadableKin]] = []
-        lookups = 0  # 제품 이름으로 찾아본 유튜브 댓글 수
+        lookups = {"kin": 0, "youtube": 0}  # 제품 이름으로 찾아본 글 수
         kin_read = 0  # 이번에 답변까지 제대로 읽은 지식iN 질문 수
 
         def failed(item: dict, e: Exception) -> None:
@@ -507,6 +587,10 @@ def check_answers(
                 stop[item["platform"]] = True  # 할당량 소진·차단 등 — 남은 글은 다음 확인 때
 
         def record(item: dict, res: dict) -> None:
+            found = res.pop("found", "")
+            if found:  # 다음부터는 이 내용으로 확인 (지워지면 '안 보임')
+                save = store.save_draft_edit if item["platform"] == "kin" else store.save_social_draft_edit
+                save(item["item_id"], found)
             store.add_answer_check(item["item_id"], **res)
             summary.checked += 1
             summary.visible += res["state"] == VISIBLE
@@ -517,35 +601,29 @@ def check_answers(
             if stop[platform]:
                 summary.skipped += 1
                 continue
+            check = check_kin if platform == "kin" else check_youtube
             if not (item.get("draft") or "").strip():
-                brand = brand_word(cfg, item.get("product")) if platform == "youtube" else ""
+                brand = brand_word(cfg, item.get("product"))
                 before = last.get(item["item_id"]) or {}
                 if brand and before.get("state") == NO_TEXT and before.get("note") and not _brand_due(item, before):
                     summary.skipped += 1  # 얼마 전에 찾아봤는데 없었음 — 지난 결과를 그대로 둔다
                     continue
-                if not brand or lookups >= MAX_BRAND_LOOKUPS:
+                if not brand or lookups[platform] >= MAX_BRAND_LOOKUPS[platform]:
                     store.add_answer_check(item["item_id"], NO_TEXT)
                     summary.skipped += 1
                     continue
-                lookups += 1
-                try:
-                    res, text = check_youtube_by_brand(youtube, item, brand)
-                except SocialError as e:
-                    failed(item, e)
-                    continue
-                if text:
-                    store.save_social_draft_edit(item["item_id"], text)  # 다음부터는 이 내용으로 확인 (지워지면 '안 보임')
-                record(item, res)
-                continue
+                lookups[platform] += 1
+                item = {**item, "brand": brand}
+                check = check_kin if platform == "kin" else check_youtube_by_brand
             try:
-                res = check_kin(naver, item) if platform == "kin" else check_youtube(youtube, item)
+                res = check(naver if platform == "kin" else youtube, item)
             except UnreadableKin as e:
                 unreadable.append((item, e))
                 continue
             except (NaverError, SocialError) as e:
                 failed(item, e)
                 continue
-            kin_read += platform == "kin" and res["state"] in (VISIBLE, MISSING)
+            kin_read += platform == "kin" and res["state"] in (VISIBLE, MISSING, NO_TEXT)
             record(item, res)
         # 못 읽은 질문: 다른 질문은 대부분 잘 읽혔을 때만 '그 질문만의 문제'로 보고 다시 열어 본다.
         # 못 읽은 것이 많으면 네이버 화면이 바뀐 것일 수 있으므로 오류로 남긴다.

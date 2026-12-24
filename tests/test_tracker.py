@@ -348,6 +348,82 @@ def test_brand_search_falls_back_and_does_not_guess(tmp_path, example_cfg):
     assert got["state"] == VISIBLE and store.get_social("yt:v")["draft"] == "신의 소리에서 상담받았어요"
 
 
+def _answer(text, date="", up="", comment="", nick="답변자"):
+    """2026-12 지식iN 답변 칸 모양 (본문 · 작성일 · UP 버튼 · 아래 댓글)."""
+    return (f'<div class="answer-content__item"><div class="c-userinfo">{nick}님의 답변</div><div class="_endContentsText">{text}</div>'
+            f'<span class="c-userinfo-answer__date">{date}</span><div><button class="endButton endButton--up _vote">UP {up}</button></div>'
+            f'<div class="c-opinion _commentListArea">{comment}</div></div>')
+
+
+def _kin_brand_store(tmp_path, n, done):
+    from jisikin.naver import RawQuestion
+
+    store = Store(tmp_path / "kb.sqlite")
+    for i in range(n):
+        store.upsert_raw(RawQuestion(doc_id=str(i), url=f"https://kin/{i}", title="재회 타로 봐주세요"), "재회")
+        store.set_status(str(i), "answered", by="kim")
+    with store._conn() as c:
+        c.execute("UPDATE questions SET product='sinui', status_changed_at=?", (iso(done),))
+    return store
+
+
+def test_kin_answer_without_saved_text_is_found_by_brand(tmp_path, example_cfg):
+    """내용을 저장하지 않은 지식iN 답변: 제품 이름이 든 답변 칸을 찾아 본문만 저장하고, 다음부터 그 내용으로 확인한다."""
+    done = now_kst() - timedelta(days=10)
+    day = lambda d: f"{d.year}.{d.month:02d}.{d.day:02d}."  # noqa: E731
+    page = lambda *a: "<html><body><div class='c-heading'>신의소리 어떤가요 재회 타로 봐주세요</div>" + "".join(a) + "</body></html>"  # noqa: E731
+    other = _answer("다른 업체 답변이에요. 저희 상담소로 오세요.", up="5", comment="저는 신의소리가 낫던데요")
+    ours = _answer("<p>많이 힘드셨겠어요.</p><p>저는 <b>신의소리</b>에서 상담받고<br>마음이 편해졌어요.</p>", day(done), up="2")
+    pages = {
+        "https://kin/0": page(other, ours),                                                    # 찾음 (2번째)
+        "https://kin/1": page(other),                                                          # 질문·댓글에만 있음 → 확인 불가
+        "https://kin/2": page(_answer("신의 소리를 들으려면 기도하세요", day(done - timedelta(days=200)))),  # 남이 띄어 쓴 말
+        "https://kin/3": page(_answer("신의 소리에서 상담받았어요", day(done))),                  # 띄어 썼지만 날짜가 맞음
+        "https://kin/4": page(_answer("신의소리 예전 답변입니다 참고하세요", day(done - timedelta(days=300))), ours),  # 둘 중 가까운 것
+        "https://kin/5": page(_answer("마음 정리에 도움이 되실 거예요", nick="신의소리")),            # 계정 이름이 신의소리
+        "https://kin/6": "<html><body>삭제되었거나 존재하지 않는 질문입니다.</body></html>",
+        "https://kin/7": page("<div class='answerCount'>0</div>"),
+    }
+    store = _kin_brand_store(tmp_path, 8, done)
+    s = check_answers(example_cfg, store, naver=FakeNaver(pages), log=lambda m: None)
+    c = store.latest_answer_checks()
+    assert [c[str(i)]["state"] for i in range(8)] == [VISIBLE, NO_TEXT, NO_TEXT, VISIBLE, VISIBLE, VISIBLE, GONE, MISSING]
+    assert (c["0"]["rank"], c["0"]["total"], c["0"]["likes"], c["0"]["top_likes"]) == (2, 2, 2, 5) and "신의소리" in c["0"]["note"]
+    assert store.get("0")["draft"] == "많이 힘드셨겠어요.\n저는 신의소리에서 상담받고\n마음이 편해졌어요."
+    assert c["4"]["rank"] == 2 and "2개" in c["4"]["note"]
+    assert "못 찾았어요" in c["1"]["note"] and not store.get("1")["draft"] and not s.errors
+
+    # 다음 확인: 찾은 답변이 지워지면 '안 보임', 못 찾은 질문은 일주일 안에는 다시 열지 않음
+    asked = []
+
+    class Counting(FakeNaver):
+        def _get_html(self, url):
+            asked.append(url)
+            return super()._get_html(url)
+
+    check_answers(example_cfg, store, naver=Counting({**pages, "https://kin/0": page(other)}), log=lambda m: None)
+    assert store.latest_answer_checks()["0"]["state"] == MISSING
+    assert "https://kin/1" not in asked and "https://kin/2" not in asked
+
+
+def test_unreadable_kin_page_without_text_is_not_called_missing(tmp_path, example_cfg):
+    """내용 없는 질문을 처음에 못 읽었다가 다시 열려도, 제품 이름으로 찾는 규칙을 그대로 쓴다."""
+    store = _kin_brand_store(tmp_path, 7, now_kst() - timedelta(days=10))
+    good = "<html><body>" + _answer("신의소리에서 상담받아 보세요 도움이 됐어요") + "</body></html>"
+    other = "<html><body>" + _answer("다른 업체 답변이에요 상담소로 오세요") + "</body></html>"
+
+    class Flaky(FakeNaver):
+        def _get_html(self, url):
+            page = super()._get_html(url)
+            if url == "https://kin/0":
+                self.pages[url] = other
+            return page
+
+    pages = {f"https://kin/{i}": good for i in range(7)} | {"https://kin/0": "<title>지식iN</title>"}
+    s = check_answers(example_cfg, store, naver=Flaky(pages), log=lambda m: None)
+    assert store.latest_answer_checks()["0"]["state"] == NO_TEXT and s.visible == 6 and not s.errors
+
+
 def test_next_track_time(tmp_path):
     shutil.copyfile(EXAMPLE_CONFIG_PATH, tmp_path / "config.yaml")
     state = AppState(tmp_path / "config.yaml", tmp_path / "db.sqlite", env_path=tmp_path / ".env")
