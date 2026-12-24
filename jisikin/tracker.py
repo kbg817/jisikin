@@ -2,6 +2,7 @@
 
 어떤 답변/댓글이 '내 것'인지는 [완료]를 누를 때 저장된 최종 글(초안 칸 내용)로 찾는다.
 계정 이름이 바뀌어도 상관없고, 올리면서 조금 고친 정도는 비슷한 글로 인정한다.
+저장된 내용이 없는 유튜브 댓글은 제품 이름이 들어 있고 [완료]를 누른 무렵에 올라온 댓글을 찾아 그 내용을 저장한다.
 
 - 지식iN: 질문 페이지를 열어 내 답변 문장이 페이지에 있는지 + 채택 여부 + 답변 중 몇 번째인지·좋아요 수
           (좋아요 많은 답변이 위로 가므로, 다른 업체 답변에 밀렸는지 매일 본다)
@@ -15,7 +16,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Callable
 
@@ -368,33 +369,110 @@ def check_youtube(client: YouTubeClient, item: dict) -> dict:
     return {"state": MISSING}
 
 
+def _newest_comments(client: YouTubeClient, vid: str, since: datetime | None, max_pages: int):
+    """최신 댓글부터 since 무렵까지 한 쪽씩. 다 못 봤거나 유튜브가 안 주면 SocialError."""
+    page = ""
+    for _ in range(max_pages):
+        try:
+            comments, page = client.newest_comments(vid, page)
+        except SocialError as e:
+            if not _refused(e):
+                raise
+            exists, count = client.comment_count(vid)
+            if exists and count is not None:
+                raise SocialError("유튜브가 이 영상의 댓글을 보내주지 않아 확인하지 못했습니다", reason=e.reason) from e
+            raise SocialError("댓글을 볼 수 없는 영상입니다", reason="commentsDisabled" if exists else "videoNotFound") from e
+        yield comments
+        oldest = min((cm["published_at"] for cm in comments if cm.get("published_at")), default=None)
+        if not page or (since and oldest and oldest < since):
+            return
+    raise SocialError(f"최근 댓글 {max_pages * 100:,}개 안에서 내 댓글을 찾지 못해 보이는지 알 수 없습니다", reason="tooMany")
+
+
 def _check_newest(client: YouTubeClient, item: dict, note: str) -> dict:
     """최신 댓글부터 내 댓글을 단 무렵까지 훑는다. 거기까지 봤는데 없을 때만 '안 보임'."""
-    vid = item["item_id"][3:]
     done = from_iso(item.get("status_changed_at"))
-    page = ""
+    for comments in _newest_comments(client, item["item_id"][3:], done and done - DONE_MARGIN, MAX_NEWEST_PAGES):
+        for cm in comments:
+            if same_text(item["draft"], cm["text"]):
+                return {"state": VISIBLE, "likes": cm["likes"], "replies": cm["replies"], "note": note}
+    return {"state": MISSING}
+
+
+# --- 올린 내용이 저장되지 않은 유튜브 댓글: 제품 이름(예: 신의소리)으로 찾기
+BRAND_BEFORE = timedelta(days=3)   # [완료]를 누르기 전 이만큼 ~
+BRAND_AFTER = timedelta(days=1)    # 누른 뒤 이만큼 사이에 올라온 댓글만 내 것으로 본다
+BRAND_PAGES = 5
+BRAND_RETRY = timedelta(days=7)    # 못 찾은 글은 일주일에 한 번만 다시 찾는다 (유튜브 사용량 아끼기)
+MAX_BRAND_LOOKUPS = 200            # 한 번 확인할 때 최대 몇 개까지
+
+
+def brand_word(cfg: AppConfig, product_id: str | None) -> str:
+    """댓글에서 찾을 말 = 제품 이름의 첫 낱말 ('닥사렌 모각크림' → '닥사렌')."""
+    p = next((p for p in cfg.products + cfg.paused if p.id == product_id), None)
+    return p.name.split()[0] if p and p.name.split() else ""
+
+
+def find_by_brand(client: YouTubeClient, item: dict, brand: str) -> dict | None:
+    """brand 가 들어 있고 [완료]를 누른 무렵에 올라온 댓글. 여러 개면 누른 시각에 가장 가까운 것.
+    남이 쓴 '신의 소리' 같은 말을 내 댓글로 잘못 보지 않게 시각이 맞는 것만 고른다."""
+    vid, key = item["item_id"][3:], normalize(brand)
+    done = from_iso(item.get("status_changed_at"))
+    if done is None or not key:
+        return None
+
+    def pick(comments: list[dict]) -> dict | None:
+        near = [cm for cm in comments if cm.get("published_at") and key in normalize(cm["text"])
+                and done - BRAND_BEFORE <= cm["published_at"] <= done + BRAND_AFTER]
+        return min(near, key=lambda cm: abs(cm["published_at"] - done), default=None)
+
     try:
-        for _ in range(MAX_NEWEST_PAGES):
-            comments, page = client.newest_comments(vid, page)
-            for cm in comments:
-                if same_text(item["draft"], cm["text"]):
-                    return {"state": VISIBLE, "likes": cm["likes"], "replies": cm["replies"], "note": note}
-            oldest = min((cm["published_at"] for cm in comments if cm.get("published_at")), default=None)
-            if not page or (done and oldest and oldest < done - DONE_MARGIN):
-                return {"state": MISSING}
+        found = pick(client.top_comments(vid, search=brand))
     except SocialError as e:
         if not _refused(e):
             raise
-        exists, count = client.comment_count(vid)
-        if not exists:
-            return {"state": GONE}
-        if count is None:
-            return {"state": COMMENTS_OFF}
-        raise SocialError("유튜브가 이 영상의 댓글을 보내주지 않아 확인하지 못했습니다", reason=e.reason) from e
-    raise SocialError(f"최근 댓글 {MAX_NEWEST_PAGES * 100:,}개 안에서 내 댓글을 찾지 못해 보이는지 알 수 없습니다", reason="tooMany")
+        found = None
+    if found:
+        return found
+    seen: list[dict] = []
+    try:
+        for comments in _newest_comments(client, vid, done - BRAND_BEFORE, BRAND_PAGES):
+            seen += comments
+    except SocialError as e:
+        if e.reason != "tooMany":
+            raise
+    return pick(seen)
+
+
+def check_youtube_by_brand(client: YouTubeClient, item: dict, brand: str) -> tuple[dict, str]:
+    """→ (확인 결과, 찾은 댓글 내용). 못 찾아도 '안 보임'이 아니라 '확인 불가' — 그 말이 없는 댓글일 수 있다."""
+    try:
+        found = find_by_brand(client, item, brand)
+    except SocialError as e:
+        if e.reason == "commentsDisabled":
+            return {"state": COMMENTS_OFF}, ""
+        if e.reason in ("videoNotFound", "notFound"):
+            return {"state": GONE}, ""
+        raise
+    if found is None:
+        return {"state": NO_TEXT, "note": f"'{brand}' 말이 있는 내 댓글을 못 찾았어요"}, ""
+    note = f"'{brand}' 말로 찾은 댓글"
+    res = {"state": VISIBLE, "likes": found["likes"], "replies": found["replies"], "note": note}
+    try:
+        full = check_youtube(client, {**item, "draft": found["text"]})  # 인기 순위까지
+        if full["state"] == VISIBLE and full.get("rank"):
+            res["rank"] = full["rank"]
+    except SocialError:
+        pass  # 댓글은 이미 찾았으니 순위만 다음에
+    return res, found["text"]
 
 
 # ---------------------------------------------------------------- 실행
+
+def _brand_due(item: dict, before: dict) -> bool:
+    now, done, checked = now_kst(), from_iso(item.get("status_changed_at")), from_iso(before.get("checked_at"))
+    return checked is None or now - checked >= BRAND_RETRY or bool(done and now - done < BRAND_AFTER * 2)
+
 
 def check_answers(
     cfg: AppConfig,
@@ -418,6 +496,7 @@ def check_answers(
         items.sort(key=lambda i: (last.get(i["item_id"]) or {}).get("checked_at") or "")
         stop = {"kin": False, "youtube": youtube is None}
         unreadable: list[tuple[dict, UnreadableKin]] = []
+        lookups = 0  # 제품 이름으로 찾아본 유튜브 댓글 수
         kin_read = 0  # 이번에 답변까지 제대로 읽은 지식iN 질문 수
 
         def failed(item: dict, e: Exception) -> None:
@@ -439,8 +518,24 @@ def check_answers(
                 summary.skipped += 1
                 continue
             if not (item.get("draft") or "").strip():
-                store.add_answer_check(item["item_id"], NO_TEXT)
-                summary.skipped += 1
+                brand = brand_word(cfg, item.get("product")) if platform == "youtube" else ""
+                before = last.get(item["item_id"]) or {}
+                if brand and before.get("state") == NO_TEXT and before.get("note") and not _brand_due(item, before):
+                    summary.skipped += 1  # 얼마 전에 찾아봤는데 없었음 — 지난 결과를 그대로 둔다
+                    continue
+                if not brand or lookups >= MAX_BRAND_LOOKUPS:
+                    store.add_answer_check(item["item_id"], NO_TEXT)
+                    summary.skipped += 1
+                    continue
+                lookups += 1
+                try:
+                    res, text = check_youtube_by_brand(youtube, item, brand)
+                except SocialError as e:
+                    failed(item, e)
+                    continue
+                if text:
+                    store.save_social_draft_edit(item["item_id"], text)  # 다음부터는 이 내용으로 확인 (지워지면 '안 보임')
+                record(item, res)
                 continue
             try:
                 res = check_kin(naver, item) if platform == "kin" else check_youtube(youtube, item)
