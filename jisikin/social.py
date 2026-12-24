@@ -192,7 +192,10 @@ class YouTubeClient:
             return res.json()
         err = _error_body(res)
         reason = ((err.get("errors") or [{}])[0] or {}).get("reason", "")
-        msg = err.get("message") or res.reason
+        msg = re.sub(r"<[^>]+>", "", str(err.get("message") or res.reason or ""))
+        if url == YT_COMMENTS_URL and reason == "forbidden":
+            # 이 영상의 댓글만 못 보는 것 — 키 문제가 아니므로 다른 영상은 계속 확인한다
+            raise SocialError("유튜브가 이 영상의 댓글을 볼 수 없다고 합니다.", reason=reason)
         if reason in ("quotaExceeded", "dailyLimitExceeded"):
             raise SocialError("유튜브 API 오늘 할당량(10,000)을 모두 썼습니다. 오후 5시(한국 시간)쯤 풀립니다.", fatal=True)
         if reason == "keyInvalid" or (reason == "badRequest" and "api key" in msg.lower()):
@@ -203,7 +206,7 @@ class YouTubeClient:
                 "키에 API 제한을 걸었다면 이 API 가 허용되어 있는지 확인하세요.",
                 fatal=True,
             )
-        raise SocialError(f"유튜브 API 오류 ({res.status_code}): {msg}", reason=reason)
+        raise SocialError(f"유튜브 API 오류 ({res.status_code}): {msg}", reason=reason or f"http{res.status_code}")
 
     def search(self, query: str, since: datetime, limit: int) -> list[SocialPost]:
         data = self._get(
@@ -261,9 +264,18 @@ class YouTubeClient:
     def top_comments(self, video_id: str, search: str = "") -> list[dict]:
         """영상의 공개 댓글 (인기순 최대 100개). search 가 있으면 그 글자가 들어간 댓글만.
         API 키로는 다른 사람에게 보이는 댓글만 나오므로, 삭제·스팸 처리된 댓글은 여기 없다."""
-        params = {"part": "snippet", "videoId": video_id, "order": "relevance", "maxResults": 100, "textFormat": "plainText"}
+        return self._comments(video_id, "relevance", search=search)[0]
+
+    def newest_comments(self, video_id: str, page: str = "") -> tuple[list[dict], str]:
+        """영상의 공개 댓글 100개 (최신순)와 다음 쪽 열쇠 (마지막 쪽이면 "")."""
+        return self._comments(video_id, "time", page=page)
+
+    def _comments(self, video_id: str, order: str, search: str = "", page: str = "") -> tuple[list[dict], str]:
+        params = {"part": "snippet", "videoId": video_id, "order": order, "maxResults": 100, "textFormat": "plainText"}
         if search:
             params["searchTerms"] = search
+        if page:
+            params["pageToken"] = page
         data = self._get(YT_COMMENTS_URL, params, YT_COMMENTS_UNITS)
         out = []
         for it in data.get("items") or []:
@@ -273,8 +285,14 @@ class YouTubeClient:
                 "author": sn.get("authorDisplayName") or "",
                 "likes": _int(sn.get("likeCount")),
                 "replies": _int((it.get("snippet") or {}).get("totalReplyCount")),
+                "published_at": _parse_time(sn.get("publishedAt")),
             })
-        return out
+        return out, data.get("nextPageToken") or ""
+
+    def comment_count(self, video_id: str) -> tuple[bool, int | None]:
+        """(영상이 있나, 댓글 수). 댓글을 막은 영상은 유튜브가 댓글 수를 주지 않아 None."""
+        items = self._get(YT_VIDEOS_URL, {"part": "statistics", "id": video_id}, YT_VIDEOS_UNITS).get("items") or []
+        return bool(items), _int((items[0].get("statistics") or {}).get("commentCount")) if items else None
 
     def _is_short(self, vid: str, seconds: int | None) -> bool | None:
         """API 에는 숏츠 표시가 없어서, 3분 이하 영상만 youtube.com/shorts/<id> 로 확인한다.
