@@ -277,6 +277,8 @@ function renderViews() {
   $("#exp-toolbar").hidden = state.view !== "exposure";
   $("#social-toolbar").hidden = !isSocial();
   $("#results-toolbar").hidden = state.view !== "results";
+  $("#channels").hidden = state.view !== "results";
+  if (state.view === "results") renderChannels();
   $("#split").classList.toggle("single", state.view === "results");
   $("#s-kind-wrap").hidden = state.view !== "youtube";
   if (isSocial()) {
@@ -1111,15 +1113,41 @@ async function loadResults() {
   renderResultList();
 }
 
+// 채널 버튼: [모든 채널] [지식iN] [카페] … (제품 버튼 위). 숫자는 완료한 글 수
+const RESULT_CHANNELS = [["", "모든 채널"], ["kin", "지식iN"], ["cafe", "카페"], ["youtube", "유튜브"], ["threads", "쓰레드"], ["clip", "네이버 클립"]];
+function renderChannels() {
+  const mine = (resultItems || []).filter((i) => !state.rBy || i.status_by === state.rBy);
+  if (!RESULT_CHANNELS.some(([v]) => v === state.rPlatform)) state.rPlatform = "";
+  $("#channels").innerHTML = RESULT_CHANNELS.map(([v, label]) => {
+    const on = v === state.rPlatform;
+    const n = v ? mine.filter((i) => i.platform === v).length : mine.length;
+    return `<button type="button" class="ch-btn ${on ? "on" : ""}" data-channel="${v}" aria-pressed="${on}">${label}${resultItems ? ` <span class="n">${num(n)}</span>` : ""}</button>`;
+  }).join("");
+}
+
+function setChannel(v) {
+  if (!resultItems) return;
+  state.rPlatform = v;
+  // 고른 제품이 이 채널에 하나도 없으면 [전체]로 — 빈 화면만 보이지 않게
+  if (state.product && !filteredResults(true, false).length) state.product = state.category = "";
+  resultLimit = 200;
+  saveFilters();
+  renderTabs(); renderResultsTools(); renderResultList();
+}
+
+const noTextSaved = (i) => i.check ? i.check.state === "no_text" : (i.platform === "kin" || i.platform === "youtube") && !(i.draft || "").trim();
+
 function renderResultsTools() {
   if (!resultItems || !meta) return;
+  renderChannels();
   const base = filteredResults(true, false);
   const n = { problem: 0, visible: 0, unknown: 0, dropped: 0, low: 0 };
   base.forEach((i) => { n[resultBucket(i)]++; if (isDropped(i)) n.dropped++; if (isLowRank(i)) n.low++; });
   for (const k of ["problem", "dropped", "visible", "unknown"]) $(`#r-state [data-n="${k}"]`).textContent = num(n[k]);
   $("#r-state .kpi.k-bad").classList.toggle("has", n.problem > 0);
   $('#r-state [data-sub="problem"]').textContent = n.problem ? "삭제·숨김 의심 — 먼저 보세요" : "지금은 없어요";
-  $('#r-state [data-sub="unknown"]').textContent = meta.track.hour < 0 ? "자동 확인 꺼짐" : `다음 확인 ${untilTime(meta.track.next_at) || "-"}`;
+  const noText = base.filter(noTextSaved).length;
+  $('#r-state [data-sub="unknown"]').textContent = noText ? `${num(noText)}개는 올린 내용이 없어 못 찾아요` : meta.track.hour < 0 ? "자동 확인 꺼짐" : `다음 확인 ${untilTime(meta.track.next_at) || "-"}`;
   $$("#r-state .kpi").forEach((b) => {
     b.classList.toggle("on", b.dataset.v === state.rState);
     b.setAttribute("aria-pressed", b.dataset.v === state.rState ? "true" : "false");
@@ -1175,8 +1203,8 @@ function resultState(i) {
     if (c.visible_days > 1) sub.push(`${c.visible_days}일째`);
     return ["st-ok", c.adopted ? "채택됨 · 노출 중" : "노출 중", sub.join(" · ")];
   }
-  if (c.state === "missing") return ["st-bad", "안 보임", i.platform === "kin" ? "질문에 내 답변이 없어요 · 삭제·숨김 의심" : "공개 댓글에 없어요 · 삭제·숨김 의심"];
-  if (c.state === "gone") return ["st-bad", "원글 삭제됨", ""];
+  if (c.state === "missing") return ["st-bad", "안 보임", i.platform === "kin" ? `${esc(c.note || "질문에 내 답변이 없어요")} · 삭제·숨김 의심` : "공개 댓글에 없어요 · 삭제·숨김 의심"];
+  if (c.state === "gone") return ["st-bad", c.note ? "원글 안 열림" : "원글 삭제됨", esc(c.note || "")];
   if (c.state === "comments_off") return ["st-bad", "댓글 막힘", ""];
   if (c.state === "no_text") return ["st-none", "확인 불가", "올린 내용이 있어야 찾을 수 있어요"];
   return ["st-none", esc(c.state), ""];
@@ -1436,6 +1464,8 @@ document.addEventListener("click", async (ev) => {
     openWork(row.dataset.id, { show: true });
     return;
   }
+  const channel = ev.target.closest("#channels .ch-btn");
+  if (channel) { setChannel(channel.dataset.channel); return; }
   const tab = ev.target.closest("#tabs .tab");
   if (tab) {
     state.product = tab.dataset.product;
@@ -1625,7 +1655,6 @@ function bindToggle(sel, key) {
   bindFilter("#s-kind", "ytKind");
   bindFilter("#s-low", "sLow", true);
   bindFilter("#s-q", "sQ");
-  bindFilter("#r-platform", "rPlatform");
   bindFilter("#r-by", "rBy");
   renderViews();
   try {

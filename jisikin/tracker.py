@@ -23,7 +23,7 @@ from bs4 import BeautifulSoup
 
 from .collector import make_client
 from .config import AppConfig, youtube_key
-from .naver import NaverClient, NaverError, _parse_answer_count
+from .naver import UNKNOWN_TITLE, NaverClient, NaverError, _parse_answer_count
 from .social import SocialError, YouTubeBudget, YouTubeClient
 from .storage import Store, from_iso, now_kst
 
@@ -255,6 +255,50 @@ def _safe_select(soup: BeautifulSoup, sel: str) -> list:
         return []
 
 
+# 답변을 못 읽은 화면에서만 쓰는 넓은 판정 (질문 본문에 우연히 나올 수 있는 말이라 평소에는 안 씀)
+_GONE_WIDE_RE = re.compile(
+    r"삭제\s*(?:된|한|되었|됐|하였|했)|존재하지\s*않|없는\s*(?:질문|페이지|게시물)|비공개|블라인드|게시(?:가)?\s*중단|이용(?:이)?\s*제한"
+)
+_LOGIN_RE = re.compile(r"로그인\s*(?:이\s*필요|후\s*이용|해\s*주)|(?:성인|연령|본인)\s*(?:인증|확인)")
+_BLOCKED_RE = re.compile(r"자동입력\s*방지|비정상적인\s*접근|보안\s*절차|접근이\s*제한|일시적으로\s*제한")
+_ALERT_RE = re.compile(r"alert\(\s*([\"'])(.*?)\1", re.S)
+NOT_OPEN = "질문이 열리지 않아요 · 삭제·비공개로 보여요"
+
+
+class UnreadableKin(NaverError):
+    """질문 페이지에서 답변을 못 읽음. guess: 다른 질문들은 잘 읽혔을 때만 믿을 수 있는 짐작 (없으면 None)."""
+
+    def __init__(self, message: str, guess: dict | None = None):
+        super().__init__(message)
+        self.guess = guess
+
+
+def explain_unreadable(html: str, title: str) -> dict:
+    """답변 칸도 답변 수도 없는 페이지 → 확실하면 {state, note}, 아니면 UnreadableKin."""
+    soup = BeautifulSoup(html, "html.parser")
+    alerts = " ".join(m.group(2) for m in _ALERT_RE.finditer(html))  # 삭제된 질문은 경고창만 뜨기도 한다
+    head = " ".join([soup.title.get_text(" ", strip=True) if soup.title else ""]
+                    + [m.get("content") or "" for m in soup.find_all("meta", attrs={"property": "og:title"})])
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    page = soup.get_text(" ", strip=True)
+    name = normalize(title) if title != UNKNOWN_TITLE else ""
+    has_question = len(name) >= 4 and name[:20] in normalize(f"{head} {page}")
+    seen = " · ".join(x for x in (alerts.strip()[:60], head.strip()[:40]) if x) or f"글자 {len(page)}개"
+    if _BLOCKED_RE.search(f"{alerts} {page}"):
+        raise UnreadableKin("네이버가 자동 접속을 막아 확인하지 못했습니다")
+    if not has_question:
+        if _GONE_WIDE_RE.search(f"{alerts} {head} {page}"):
+            return {"state": GONE}
+        if _LOGIN_RE.search(f"{alerts} {page}"):
+            raise UnreadableKin("로그인해야 볼 수 있는 질문이라 확인하지 못했습니다")
+    message = f"질문 페이지에서 답변을 읽지 못했습니다 (받은 화면: {seen})"
+    if len(name) < 4:
+        raise UnreadableKin(message)
+    # 질문은 보이는데 답변이 하나도 없음 = 내 답변도 없음 / 질문 제목조차 없음 = 질문이 안 열림
+    raise UnreadableKin(message, {"state": MISSING, "note": "질문에 답변이 하나도 없어요"} if has_question else {"state": GONE, "note": NOT_OPEN})
+
+
 def check_kin(client: NaverClient, item: dict) -> dict:
     try:
         html = client._get_html(item["url"])
@@ -264,11 +308,21 @@ def check_kin(client: NaverClient, item: dict) -> dict:
         raise
     state, adopted = check_kin_page(html, item["draft"])
     if state == ERROR:
-        raise NaverError("질문 페이지에서 답변을 읽지 못했습니다 (화면 구조가 바뀌었을 수 있음)")
+        return explain_unreadable(html, item.get("title") or "")
     res = {"state": state, "adopted": adopted}
     if state == VISIBLE:
         res.update(kin_answer_position(html, item["draft"], client))  # 몇 번째 답변인지·좋아요
     return res
+
+
+def recheck_unreadable(client: NaverClient, item: dict, first: UnreadableKin) -> dict:
+    """한 번 더 열어 봐서 또 똑같이 못 읽을 때만 짐작을 결과로 쓴다 (잠깐 이상했던 것일 수 있어서)."""
+    try:
+        return check_kin(client, item)
+    except UnreadableKin as again:
+        if first.guess and again.guess == first.guess:
+            return again.guess
+        raise
 
 
 # ---------------------------------------------------------------- 유튜브
@@ -363,6 +417,22 @@ def check_answers(
         # 오래 확인 못 한 글부터 (할당량이 모자라면 나머지는 다음 날)
         items.sort(key=lambda i: (last.get(i["item_id"]) or {}).get("checked_at") or "")
         stop = {"kin": False, "youtube": youtube is None}
+        unreadable: list[tuple[dict, UnreadableKin]] = []
+        kin_read = 0  # 이번에 답변까지 제대로 읽은 지식iN 질문 수
+
+        def failed(item: dict, e: Exception) -> None:
+            name = "지식iN" if item["platform"] == "kin" else "유튜브"
+            summary.errors.append(f"{name} '{item['title'][:30]}': {e}")
+            log(f"  ! {name} 확인 실패: {e}")
+            if getattr(e, "fatal", False):
+                stop[item["platform"]] = True  # 할당량 소진·차단 등 — 남은 글은 다음 확인 때
+
+        def record(item: dict, res: dict) -> None:
+            store.add_answer_check(item["item_id"], **res)
+            summary.checked += 1
+            summary.visible += res["state"] == VISIBLE
+            summary.missing += res["state"] == MISSING
+
         for item in items:
             platform = item["platform"]
             if stop[platform]:
@@ -374,17 +444,25 @@ def check_answers(
                 continue
             try:
                 res = check_kin(naver, item) if platform == "kin" else check_youtube(youtube, item)
-            except (NaverError, SocialError) as e:
-                name = "지식iN" if platform == "kin" else "유튜브"
-                summary.errors.append(f"{name} '{item['title'][:30]}': {e}")
-                log(f"  ! {name} 확인 실패: {e}")
-                if getattr(e, "fatal", False):
-                    stop[platform] = True  # 할당량 소진·차단 등 — 남은 글은 다음 확인 때
+            except UnreadableKin as e:
+                unreadable.append((item, e))
                 continue
-            store.add_answer_check(item["item_id"], **res)
-            summary.checked += 1
-            summary.visible += res["state"] == VISIBLE
-            summary.missing += res["state"] == MISSING
+            except (NaverError, SocialError) as e:
+                failed(item, e)
+                continue
+            kin_read += platform == "kin" and res["state"] in (VISIBLE, MISSING)
+            record(item, res)
+        # 못 읽은 질문: 다른 질문은 대부분 잘 읽혔을 때만 '그 질문만의 문제'로 보고 다시 열어 본다.
+        # 못 읽은 것이 많으면 네이버 화면이 바뀐 것일 수 있으므로 오류로 남긴다.
+        trust = len(unreadable) * 5 <= kin_read
+        for item, e in unreadable:
+            if not trust or stop["kin"]:
+                failed(item, e)
+                continue
+            try:
+                record(item, recheck_unreadable(naver, item, e))
+            except NaverError as again:
+                failed(item, again)
         store.purge_answer_checks()
     finally:
         summary.seconds = time.monotonic() - started
