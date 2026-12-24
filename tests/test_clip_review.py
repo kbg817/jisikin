@@ -61,7 +61,7 @@ def device(r, name):
 
 
 def poll(r):
-    resp = r.pc.post(f"{DEVICE}/poll", json={})
+    resp = r.pc.post(f"{DEVICE}/poll", json={"viewer": "shorts"})
     assert resp.status_code == 200
     return resp.get_json()["job"]
 
@@ -83,7 +83,7 @@ def claim(r):
 
 
 def begin(r, job, **updates):
-    return r.pc.post(f"{DEVICE}/begin", json={**job, "text": TEXT, **updates})
+    return r.pc.post(f"{DEVICE}/begin", json={**job, "text": TEXT, "viewer": "shorts", **updates})
 
 
 def result(r, job, status, code=""):
@@ -107,7 +107,7 @@ def staff_client(r):
 def test_only_admin_can_pair_and_approve(review):
     r = review
     assert r.admin.get("/clip/review").status_code == 200
-    assert r.admin.post(f"{DEVICE}/poll", json={}).status_code in (401, 403)
+    assert r.admin.post(f"{DEVICE}/poll", json={"viewer": "shorts"}).status_code in (401, 403)
     assert 400 <= action(r, "approve").status_code < 500  # 연결 전
     assert r.admin.post(f"{REVIEW}/device", json={"action": "pair"}, headers={"X-Jisikin": ""}).status_code == 403
     staff = staff_client(r)
@@ -185,7 +185,7 @@ def test_two_simultaneous_checks_only_receive_one_job(paired):
         client = r.pc.application.test_client()
         client.environ_base["HTTP_AUTHORIZATION"] = r.pc.environ_base["HTTP_AUTHORIZATION"]
         barrier.wait(timeout=5)
-        return client.post(f"{DEVICE}/poll", json={}).get_json()["job"]
+        return client.post(f"{DEVICE}/poll", json={"viewer": "shorts"}).get_json()["job"]
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         checks = [pool.submit(check) for _ in range(2)]
@@ -238,7 +238,7 @@ def test_cancel_pause_and_disconnect_stop_work(paired):
     assert begin(r, job).status_code == 409
     job["lease"] = resumed["lease"]
     assert not device(r, "disconnect")["device"]["paired"]
-    assert r.pc.post(f"{DEVICE}/poll", json={}).status_code in (401, 403)
+    assert r.pc.post(f"{DEVICE}/poll", json={"viewer": "shorts"}).status_code in (401, 403)
     assert begin(r, job).status_code in (401, 403)
     not_done(r)
 
@@ -247,7 +247,7 @@ def test_repairing_does_not_transfer_approvals(paired):
     r = paired
     assert action(r, "approve").status_code == 200
     token = device(r, "pair")["token"]
-    assert r.pc.post(f"{DEVICE}/poll", json={}).status_code in (401, 403)
+    assert r.pc.post(f"{DEVICE}/poll", json={"viewer": "shorts"}).status_code in (401, 403)
     r.pc.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
     assert poll(r) is None
     not_done(r)
@@ -365,8 +365,10 @@ def test_device_package_uses_only_configured_center(review, monkeypatch):
     assert response.status_code == 200
     with ZipFile(io.BytesIO(response.data)) as bundle:
         assert set(bundle.namelist()) == {"manifest.json", "popup.html", "popup.js", "popup.css", "worker.js", "clip_page.js"}
-        assert set(json.loads(bundle.read("manifest.json"))["host_permissions"]) == {
-            "https://example-center.onrender.com/*", "https://clip.naver.com/*"}
+        manifest = json.loads(bundle.read("manifest.json"))
+        assert manifest["version"] == "1.1.0"
+        assert set(manifest["host_permissions"]) == {
+            "https://example-center.onrender.com/*", "https://m.naver.com/*"}
         assert b"https://example-center.onrender.com/api/clip/device/" in bundle.read("worker.js")
 
 
@@ -384,7 +386,7 @@ def test_device_requires_login_protected_center(paired, monkeypatch):
     r = paired
     assert action(r, "approve").status_code == 200
     monkeypatch.delenv("JISIKIN_ADMIN_PASSWORD")
-    assert r.pc.post(f"{DEVICE}/poll", json={}).status_code == 403
+    assert r.pc.post(f"{DEVICE}/poll", json={"viewer": "shorts"}).status_code == 403
     assert r.admin.post(f"{REVIEW}/device", json={"action": "pair"}).status_code == 403
 
 
@@ -401,3 +403,46 @@ def test_device_package_never_guesses_an_unconfigured_domain(review, monkeypatch
     monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
     monkeypatch.delenv("RENDER_EXTERNAL_HOSTNAME", raising=False)
     assert review.admin.get("/clip/review/extension.zip").status_code == 503
+
+
+def test_old_extension_keeps_queue_until_update_and_resume(paired):
+    r = paired
+    assert action(r, "approve").status_code == 200
+    old = r.pc.post(f"{DEVICE}/poll", json={}).get_json()
+    assert old["paused"] and old["job"] is None
+    assert r.admin.get(REVIEW).get_json()["device"]["needs_update"]
+    assert item(r)["state"] == "queued"
+    assert r.admin.post(f"{REVIEW}/device", json={"action": "resume"}).status_code == 409
+    assert poll(r) is None
+    info = r.admin.get(REVIEW).get_json()["device"]
+    assert info["paused"] and not info["needs_update"]
+    device(r, "resume")
+    expected = f"https://m.naver.com/shorts/?seedMediaId={MID}&serviceType=CLIP"
+    assert poll(r)["url"] == item(r)["url"] == expected
+    not_done(r)
+
+
+def test_clip_temporary_error_pauses_and_preserves_failed_item(paired):
+    r = paired
+    job = claim(r)
+    assert result(r, job, "failed", "temporary").status_code == 200
+    assert r.admin.get(REVIEW).get_json()["device"]["paused"]
+    assert "일시적인 오류" in item(r)["reason"]
+    assert item(r)["state"] == "failed" and item(r)["text"] == TEXT
+    device(r, "resume")
+    assert poll(r) is None
+    assert begin(r, job).status_code == 409
+    not_done(r)
+
+
+def test_old_extension_cannot_use_a_job_it_received_before_update(paired):
+    r = paired
+    job = claim(r)
+    assert r.pc.post(f"{DEVICE}/begin", json={**job, "text": TEXT}).status_code == 409
+    assert item(r)["state"] == "queued"
+    assert r.admin.get(REVIEW).get_json()["device"]["needs_update"]
+    assert poll(r) is None
+    device(r, "resume")
+    assert begin(r, job).status_code == 409
+    assert poll(r)["lease"] != job["lease"]
+    not_done(r)

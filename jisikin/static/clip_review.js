@@ -69,12 +69,15 @@ $("#rv-copy").onclick = async () => {
 
 function renderDevice(info) {
   device = info;
-  const {paired, online, paused, last_seen} = info;
+  const {paired, online, paused, last_seen, needs_update} = info;
+  $("#rv-upgrade").hidden = !paired || !paused;
+  $("#rv-setup").hidden = !!needs_update;
   const status = $("#rv-status");
   status.className = "th-tag" + (online && !paused ? " good" : "");
-  status.textContent = !paired ? "연결 안 됨" : paused ? "일시정지" : online ? "연결됨" : "오프라인";
+  status.textContent = !paired ? "연결 안 됨" : needs_update ? "업데이트 필요" : paused ? "일시정지" : online ? "연결됨" : "오프라인";
   $("#rv-seen").textContent = last_seen && paired ? "마지막 연결 " + when(last_seen) : "";
   $("#rv-device-note").textContent = !paired ? "가상 PC를 연결하면 영상별로 등록을 승인할 수 있어요."
+    : needs_update ? "구버전 확장이 연결돼 등록을 멈췄어요. 아래 [가상 PC 연결 방법]에서 업데이트 순서를 확인하세요."
     : paused ? "승인한 댓글은 다시 시작할 때까지 대기해요."
     : !online ? "승인한 댓글은 가상 PC의 크롬 확장이 연결될 때까지 대기해요."
     : "약 1분마다 승인된 댓글을 한 건씩 확인해요. 댓글 등록 전 네이버 계정을 확인하세요.";
@@ -82,7 +85,7 @@ function renderDevice(info) {
     const action = btn.dataset.device;
     btn.hidden = action !== "pair" && (!paired || (action === "pause" && paused) || (action === "resume" && !paused));
     if (action === "pair") btn.textContent = paired ? "연결 코드 재발급" : "연결 코드 발급";
-    btn.disabled = changingDevice;
+    btn.disabled = changingDevice || (action === "resume" && !!needs_update);
   }
   if (online || !paired) hideCode();
   for (const card of cards.values()) validate(card);
@@ -116,8 +119,7 @@ async function changeDevice(action) {
 document.querySelectorAll("[data-device]").forEach(btn => btn.onclick = () => changeDevice(btn.dataset.device));
 
 function visual(item) {
-  const url = /^https:\/\/(?:clip|m)\.naver\.com\//i.test(item.url) ? esc(item.url) :
-    "https://clip.naver.com/contents?serviceType=CLIP&amp;seedMediaId=" + encodeURIComponent(item.media_id) + "&amp;seedMediaType=SHORT_FORM";
+  const url = "https://m.naver.com/shorts/?seedMediaId=" + encodeURIComponent(item.media_id) + "&amp;serviceType=CLIP";
   const images = (item.mode === "video" ? item.frames || [] : []).map(n => {
     const src = "/api/clip/item/" + encodeURIComponent(item.media_id) + "/frame/" + encodeURIComponent(n) + ".jpg";
     return `<a href="${src}" target="_blank" rel="noopener" title="장면 크게 보기"><img src="${src}" alt="장면 ${esc(n)}" loading="lazy"></a>`;

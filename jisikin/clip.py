@@ -29,8 +29,7 @@ from .storage import KST, Store, from_iso, iso, now_kst
 
 SEARCH_URL = "https://search.naver.com/search.naver"
 CARD_URL = "https://creatorhub-api.naver.com/api/v9.0/clipviewer/card"
-CLIP_URL = "https://clip.naver.com/contents?serviceType=CLIP&seedMediaId={}&seedMediaType=SHORT_FORM"
-MOBILE_CLIP_URL = "https://m.naver.com/shorts/?serviceType=CLIP&mediaType=VOD&seedMediaId={}"
+CLIP_URL = "https://m.naver.com/shorts/?seedMediaId={}&serviceType=CLIP"
 
 SORTS = {"rel": "관련도순", "new": "최신순", "views": "조회수순"}
 PERIODS = {1: "1일 안", 7: "7일 안", 30: "한 달 안"}
