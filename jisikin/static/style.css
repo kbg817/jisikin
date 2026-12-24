@@ -228,6 +228,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .loading { padding: 48px 16px; text-align: center; color: var(--muted); }
 .empty { text-align: center; color: var(--muted); padding: 56px 16px; background: var(--panel); border-radius: 14px; }
 .empty .big { font-size: 18px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+.empty [data-clear-search] { margin-top: 16px; }
 .empty.small { padding: 14px 16px; font-size: 14px; text-align: left; background: var(--sunk); }
 
 .rows { background: var(--panel); border-radius: 14px; overflow: hidden; }
