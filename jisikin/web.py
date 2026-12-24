@@ -27,6 +27,7 @@ from . import clip, clip_ai, clip_web, threads_ai, threads_connect, threads_hub,
 from .exposure import all_targets, check_exposure
 from . import hanja as hanja_mod
 from .keywords import SOURCE_LABELS, due_products, ensure_default_seeds, generate_for_product, save_seed_settings, seed_settings
+from .kin_drafts import KinDrafts
 from .matcher import Matcher
 from .naver import NaverError
 from .migrations import migrate_config
@@ -83,6 +84,7 @@ class AppState:
         self._pending_keywords: list[str] = []
         self._detail_tries: dict[str, datetime] = {}  # 글을 열 때 질문 화면을 바로 읽은 시각 (같은 글은 10분에 한 번)
         self._stop = threading.Event()
+        self.kin_drafts = KinDrafts(self)
         self._thread: threading.Thread | None = None
         # 오래된 카페 글을 먼저 정리 (쌓여 있으면 아래 재분류·화면이 느려짐)
         purged = self.store.purge_cafe(self.cfg.settings.cafe_keep_days())
@@ -180,7 +182,10 @@ class AppState:
             self._run_lock.release()
 
     def run_collection(self):
-        return self._run("collect", "수집", lambda: collect(self.cfg, self.store, log=self.log))
+        result = self._run("collect", "수집", lambda: collect(self.cfg, self.store, log=self.log))
+        if result is not None:
+            self.kin_drafts.start()
+        return result
 
     def run_exposure(self):
         return self._run("exposure", "상위노출 확인", lambda: check_exposure(self.cfg, self.store, log=self.log))
@@ -851,11 +856,21 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     @app.post("/api/questions/<doc_id>/draft")
     def api_draft(doc_id: str):
         require_api_header()
+        data = request.get_json(silent=True) or {}
+        with state.kin_drafts.writing(doc_id) as available:
+            if not available:
+                return jsonify(error="이미 초안을 쓰고 있어요. 잠시 뒤 다시 확인해 주세요."), 409
+            return draft_question(doc_id, data)
+
+    def draft_question(doc_id, data):
         q = state.store.get(doc_id)
         if not q:
             return jsonify(error="질문을 찾을 수 없습니다"), 404
+        # 빈 칸을 보고 누른 사이 미리 쓴 초안이나 직원의 수정본이 도착할 수 있다.
+        if data.get("only_if_empty") and (q["draft"] or "").strip():
+            return jsonify(draft=q["draft"], calc=q["draft_calc"])
         product = question_product(q)
-        wanted = state.cfg.product(str((request.get_json(silent=True) or {}).get("product") or ""))
+        wanted = state.cfg.product(str(data.get("product") or ""))
         if wanted and (
             any(m.get("product_id") == wanted.id and m.get("relevant") for m in q.get("matches") or [])
             or state.store.exposure_product(doc_id) == wanted.id  # 그 제품 검색어(예: 한자 검색어)로 찾은 상위노출 글
@@ -1464,6 +1479,16 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
         state.set_paused(pid, action == "pause")
         return redirect(url_for("settings", products_saved="1") + "#products")
 
+    @app.post("/settings/kin-drafts")
+    @admin_required
+    def settings_kin_drafts():
+        check_csrf()
+        daily = request.form.get("daily", type=int)
+        if daily is None or daily < 0:
+            abort(400)
+        state.store.kv_set("kin_drafts_daily", daily)
+        return redirect(url_for("settings", kin_drafts_saved="1") + "#kin-drafts")
+
     @app.get("/api/logs")
     @admin_required
     def api_logs():
@@ -1520,6 +1545,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             interval_setting=cfg.settings.interval_minutes,
             ai_ok=ai_ok,
             ai_reason=ai_reason,
+            kin_drafts=state.kin_drafts.stats(),
+            kin_drafts_saved=request.args.get("kin_drafts_saved") == "1",
             calc_ok=calc_ok,
             calc_reason=calc_reason,
             calc_products=[p.name for p in cfg.products if p.calc_tools],
