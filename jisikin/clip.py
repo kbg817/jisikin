@@ -600,10 +600,12 @@ def update_info(store: Store, info: ClipInfo) -> None:
             """UPDATE social_posts SET title=CASE WHEN ?<>'' THEN ? ELSE title END,
                       body=CASE WHEN ?<>'' THEN ? ELSE body END,
                       author=CASE WHEN ?<>'' THEN ? ELSE author END,
+                      author_url=CASE WHEN ?<>'' THEN ? ELSE author_url END,
                       published_at=COALESCE(?, published_at), views=COALESCE(?, views), likes=COALESCE(?, likes),
                       comments=COALESCE(?, comments), duration=COALESCE(?, duration)
                WHERE post_id=?""",
-            (info.title, info.title, info.body, info.body, info.author, info.author, iso(info.published_at),
+            (info.title, info.title, info.body, info.body, info.author, info.author,
+             info.author_url, info.author_url, iso(info.published_at),
              info.views, info.likes, info.comments, int(info.duration) if info.duration else None, post_id(info.media_id)),
         )
 

@@ -229,6 +229,14 @@ def register(app, state, require_api_header, admin_required, people) -> None:
     def is_admin() -> bool:
         return g.user["role"] == "admin"
 
+    def review_states(media_ids: list[str]) -> dict[str, str]:
+        """직원 화면에는 승인 문구나 기기 정보 없이 상태만 알려 준다."""
+        if not media_ids:
+            return {}
+        marks = ",".join("?" for _ in media_ids)
+        with store._conn() as c:
+            return dict(c.execute(f"SELECT media_id, state FROM clip_approvals WHERE media_id IN ({marks})", media_ids))
+
     def post_or_404(media_id: str):
         if not clip.valid_media_id(media_id):
             return None, (jsonify(error="잘못된 요청"), 404)
@@ -295,13 +303,17 @@ def register(app, state, require_api_header, admin_required, people) -> None:
             rows.sort(key=lambda r: ((found.get(r["post_id"]) or {}).get("rank") or 99, -(r.get("priority") or 0)))
         elif sort == "new":
             rows.sort(key=lambda r: r.get("published_at") or r.get("first_seen") or "", reverse=True)
-        seen = clip.watch_rows(store, [clip.media_of(r["post_id"]) for r in rows])
+        done = store.list_social("clip", product=pid or None, status="answered", sort="status", limit=10)
+        mids = [clip.media_of(r["post_id"]) for r in rows]
+        seen = clip.watch_rows(store, mids)
+        states = review_states(mids + [clip.media_of(r["post_id"]) for r in done])
         now = now_kst()
         items = []
         for r in rows:
             mid = clip.media_of(r["post_id"])
             it = {k: r.get(k) for k in ITEM_KEYS}
             it["media_id"] = mid
+            it["review_state"] = states.get(mid, "draft")
             it["body"] = (r.get("body") or "")[:300]
             w = seen.get(mid)
             stale = w and w["status"] == "watching" and not (
@@ -312,10 +324,10 @@ def register(app, state, require_api_header, admin_required, people) -> None:
             it["keyword"] = f.get("keyword") or ""
             it["reason"] = _reason(r, f, now)
             items.append(it)
-        done = store.list_social("clip", product=pid or None, status="answered", sort="status", limit=10)
         return jsonify(
             items=items,
             done=[{"media_id": clip.media_of(d["post_id"]), "title": d.get("title") or "", "thumbnail": d.get("thumbnail") or "",
+                   "review_state": states.get(clip.media_of(d["post_id"]), "draft"),
                    "duration": d.get("duration"), "done_at": d.get("status_changed_at"), "url": d.get("url")} for d in done],
         )
 
@@ -333,6 +345,7 @@ def register(app, state, require_api_header, admin_required, people) -> None:
         it["keyword"] = f.get("keyword") or ""
         it["reason"] = _reason(post, f, now_kst())
         it["draft"] = post.get("draft") or ""
+        it["review_state"] = review_states([media_id]).get(media_id, "draft")
         return jsonify(item=it, watch=watch_payload(media_id))
 
     @app.get("/api/clip/item/<media_id>/watch")
