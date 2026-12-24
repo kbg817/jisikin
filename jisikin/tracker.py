@@ -7,6 +7,7 @@
           (좋아요 많은 답변이 위로 가므로, 다른 업체 답변에 밀렸는지 매일 본다)
 - 유튜브: 공개 댓글(인기순 100개) 중 내 댓글이 있는지 + 몇 위인지·좋아요 수.
           API 키로는 남에게 보이는 댓글만 나오므로, 없으면 삭제·스팸 처리로 숨겨진 것.
+          유튜브가 인기순 요청에 오류를 보내는 영상은 최신순으로 훑어서 확인한다.
 - 쓰레드: Meta 검수 전에는 남의 글 답글을 볼 수 없어 확인하지 않음
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import timedelta
 from difflib import SequenceMatcher
 from typing import Callable
 
@@ -23,7 +25,7 @@ from .collector import make_client
 from .config import AppConfig, youtube_key
 from .naver import NaverClient, NaverError, _parse_answer_count
 from .social import SocialError, YouTubeBudget, YouTubeClient
-from .storage import Store, now_kst
+from .storage import Store, from_iso, now_kst
 
 # 확인 결과
 VISIBLE = "visible"            # 보임
@@ -271,19 +273,38 @@ def check_kin(client: NaverClient, item: dict) -> dict:
 
 # ---------------------------------------------------------------- 유튜브
 
+MAX_NEWEST_PAGES = 10          # 최신순으로 훑을 때 최대 쪽수 (한 쪽 100개, 사용량 1)
+DONE_MARGIN = timedelta(days=7)  # 댓글을 단 날과 [완료]를 누른 날이 이만큼까지는 다를 수 있다
+
+
+def _refused(e: SocialError) -> bool:
+    """유튜브가 이 요청만 거절했나 (다른 방법으로 물어볼 만한 오류).
+    연결 실패·키·할당량 문제와, 댓글 막힘·영상 삭제처럼 이미 답이 나온 것은 아니다."""
+    return bool(e.reason) and not e.fatal and e.reason not in ("commentsDisabled", "videoNotFound", "notFound")
+
+
 def check_youtube(client: YouTubeClient, item: dict) -> dict:
     vid = item["item_id"][3:]
     mine = item["draft"]
+    note = "인기 순위는 확인 못 함"
     try:
-        comments = client.top_comments(vid)
-        for i, cm in enumerate(comments, 1):
-            if same_text(mine, cm["text"]):
-                return {"state": VISIBLE, "rank": i, "likes": cm["likes"], "replies": cm["replies"]}
-        if len(comments) >= 100 or not comments:
-            # 인기 댓글 100개 밖일 수 있으니 내 글로 한 번 더 찾아본다
-            for cm in client.top_comments(vid, search=search_phrase(mine)):
+        try:
+            comments = client.top_comments(vid)
+            for i, cm in enumerate(comments, 1):
                 if same_text(mine, cm["text"]):
-                    return {"state": VISIBLE, "likes": cm["likes"], "replies": cm["replies"], "note": "인기 댓글 100위 밖"}
+                    return {"state": VISIBLE, "rank": i, "likes": cm["likes"], "replies": cm["replies"]}
+            if len(comments) >= 100 or not comments:
+                # 인기 댓글 100개 밖일 수 있으니 내 글로 한 번 더 찾아본다
+                if comments:
+                    note = "인기 댓글 100위 밖"
+                for cm in client.top_comments(vid, search=search_phrase(mine)):
+                    if same_text(mine, cm["text"]):
+                        return {"state": VISIBLE, "likes": cm["likes"], "replies": cm["replies"], "note": "인기 댓글 100위 밖"}
+        except SocialError as e:
+            if not _refused(e):
+                raise
+            # 어떤 영상은 인기순·검색으로 물으면 유튜브가 오류(processingFailure)를 보낸다 → 최신순으로 훑는다
+            return _check_newest(client, item, note)
     except SocialError as e:
         if e.reason == "commentsDisabled":
             return {"state": COMMENTS_OFF}
@@ -291,6 +312,32 @@ def check_youtube(client: YouTubeClient, item: dict) -> dict:
             return {"state": GONE}
         raise
     return {"state": MISSING}
+
+
+def _check_newest(client: YouTubeClient, item: dict, note: str) -> dict:
+    """최신 댓글부터 내 댓글을 단 무렵까지 훑는다. 거기까지 봤는데 없을 때만 '안 보임'."""
+    vid = item["item_id"][3:]
+    done = from_iso(item.get("status_changed_at"))
+    page = ""
+    try:
+        for _ in range(MAX_NEWEST_PAGES):
+            comments, page = client.newest_comments(vid, page)
+            for cm in comments:
+                if same_text(item["draft"], cm["text"]):
+                    return {"state": VISIBLE, "likes": cm["likes"], "replies": cm["replies"], "note": note}
+            oldest = min((cm["published_at"] for cm in comments if cm.get("published_at")), default=None)
+            if not page or (done and oldest and oldest < done - DONE_MARGIN):
+                return {"state": MISSING}
+    except SocialError as e:
+        if not _refused(e):
+            raise
+        exists, count = client.comment_count(vid)
+        if not exists:
+            return {"state": GONE}
+        if count is None:
+            return {"state": COMMENTS_OFF}
+        raise SocialError("유튜브가 이 영상의 댓글을 보내주지 않아 확인하지 못했습니다", reason=e.reason) from e
+    raise SocialError(f"최근 댓글 {MAX_NEWEST_PAGES * 100:,}개 안에서 내 댓글을 찾지 못해 보이는지 알 수 없습니다", reason="tooMany")
 
 
 # ---------------------------------------------------------------- 실행

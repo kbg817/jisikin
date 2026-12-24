@@ -5,7 +5,7 @@ import pytest
 
 from jisikin.config import EXAMPLE_CONFIG_PATH
 from jisikin.naver import NaverError
-from jisikin.social import SocialError, SocialPost
+from jisikin.social import YT_COMMENTS_URL, SocialError, SocialPost, YouTubeClient
 from jisikin.storage import Store, iso, now_kst
 from jisikin.tracker import (
     ERROR,
@@ -15,6 +15,7 @@ from jisikin.tracker import (
     VISIBLE,
     check_answers,
     check_kin_page,
+    check_youtube,
     same_text,
     search_phrase,
     text_found,
@@ -140,6 +141,93 @@ def test_youtube_quota_stops_remaining(store_with_work, example_cfg):
                       youtube=yt, log=lambda m: None)
     assert len(yt.calls) == 1 and s.skipped >= 2
     assert store_with_work.recent_runs(1, mode="track")[0]["fetched"] == s.checked
+
+
+class FakeYouTubeApi:
+    """유튜브 서버 흉내: 인기순·검색·최신순 요청마다 다른 답(댓글 목록 또는 오류 이유)을 준다."""
+
+    def __init__(self, relevance=None, search=None, newest=None, stats=None):
+        self.answers = {"relevance": relevance, "search": search}
+        self.newest, self.stats, self.asked = newest or [[]], stats, []
+
+    def get(self, url, params=None, timeout=0):
+        if url != YT_COMMENTS_URL:
+            self.asked.append("stats")
+            return _Res(200, {"items": [] if self.stats is None else [{"id": "v", "statistics": self.stats}]})
+        kind = "newest" if params["order"] == "time" else "search" if params.get("searchTerms") else "relevance"
+        self.asked.append(kind)
+        page = int(params.get("pageToken") or 0)
+        answer = self.newest if isinstance(self.newest, str) else self.newest[page] if kind == "newest" else self.answers[kind]
+        if isinstance(answer, str) or answer is None:
+            code = 403 if answer in ("forbidden", "commentsDisabled") else 400
+            return _Res(code, {"error": {"code": code, "message": "failed <code>commentThread</code>", "errors": [{"reason": answer or "processingFailure"}]}})
+        body = {"items": [{"snippet": {"topLevelComment": {"snippet": {"textOriginal": t, "publishedAt": iso(at), "likeCount": 2}}}} for t, at in answer]}
+        if kind == "newest" and page + 1 < len(self.newest):
+            body["nextPageToken"] = str(page + 1)
+        return _Res(200, body)
+
+
+class _Res:
+    def __init__(self, status, data):
+        self.status_code, self._data, self.reason = status, data, "ERR"
+
+    def json(self):
+        return self._data
+
+
+def _check(api, done_days=3):
+    item = {"item_id": "yt:v", "draft": MINE, "status_changed_at": iso(now_kst() - timedelta(days=done_days))}
+    return check_youtube(YouTubeClient("k", session=api), item)
+
+
+def _others(days, n=100):
+    return [("다른 사람 댓글이에요 반가워요", now_kst() - timedelta(days=days))] * n
+
+
+def test_youtube_falls_back_to_newest_comments():
+    """유튜브가 인기순·검색 요청에 오류를 보내는 영상도 최신순으로 훑어 확인한다."""
+    mine = [(MINE, now_kst() - timedelta(days=3))]
+    # 인기순이 오류 → 최신순 둘째 쪽에서 찾음
+    api = FakeYouTubeApi(newest=[_others(1), _others(2) + mine])
+    res = _check(api)
+    assert res["state"] == VISIBLE and "rank" not in res and res["likes"] == 2 and "순위" in res["note"]
+    assert api.asked == ["relevance", "newest", "newest"]
+    # 인기순은 되는데 검색이 오류 → 100위 밖
+    api = FakeYouTubeApi(relevance=_others(1), newest=[mine])
+    assert _check(api) == {"state": VISIBLE, "likes": 2, "replies": None, "note": "인기 댓글 100위 밖"}
+    # 끝까지 봤는데 없음 / 내가 단 무렵보다 옛날까지 봤는데 없음 (뒤쪽은 더 안 봄)
+    assert _check(FakeYouTubeApi(newest=[_others(1)]))["state"] == MISSING
+    api = FakeYouTubeApi(newest=[_others(1), _others(30), _others(40)])
+    assert _check(api)["state"] == MISSING and api.asked.count("newest") == 2
+
+
+def test_youtube_check_does_not_guess():
+    """다 못 봤거나 유튜브가 댓글을 안 주면 '안 보임'이라고 하지 않는다."""
+    api = FakeYouTubeApi(newest=[_others(1)] * 30)
+    with pytest.raises(SocialError, match="1,000개") as e:
+        _check(api)
+    assert not e.value.fatal and api.asked.count("newest") == 10
+    # 최신순도 오류: 영상이 없으면 삭제, 댓글 수가 없으면 댓글 막힘, 아니면 확인 실패
+    assert _check(FakeYouTubeApi(newest="processingFailure"))["state"] == GONE
+    assert _check(FakeYouTubeApi(newest="processingFailure", stats={"viewCount": "5"}))["state"] == "comments_off"
+    with pytest.raises(SocialError, match="보내주지 않아") as e:
+        _check(FakeYouTubeApi(newest="processingFailure", stats={"commentCount": "7"}))
+    assert not e.value.fatal and "<" not in str(e.value)
+    # 이미 답이 나온 오류는 더 묻지 않는다
+    api = FakeYouTubeApi(relevance="commentsDisabled")
+    assert _check(api)["state"] == "comments_off" and api.asked == ["relevance"]
+
+
+def test_one_hidden_video_does_not_stop_the_rest():
+    """영상 하나의 댓글을 못 보는 것(forbidden)은 키 문제가 아니라서, 나머지 영상 확인을 멈추지 않는다."""
+    with pytest.raises(SocialError) as e:
+        _check(FakeYouTubeApi(relevance="forbidden", newest="forbidden", stats={"commentCount": "7"}))
+    assert not e.value.fatal
+    # 키·할당량 문제는 바로 멈춘다
+    api = FakeYouTubeApi(relevance="quotaExceeded")
+    with pytest.raises(SocialError) as e:
+        _check(api)
+    assert e.value.fatal and api.asked == ["relevance"]
 
 
 def test_next_track_time(tmp_path):
