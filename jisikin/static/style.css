@@ -498,6 +498,10 @@ details.panel[open] > summary { margin-bottom: 12px; }
 }
 .switch.on { background: var(--btn); }
 .switch.on::after { left: 23px; }
+.draft-limit, .draft-today { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.draft-limit input[type=number] { width: 80px; }
+.draft-limit .btn { margin-left: auto; min-height: 40px; }
+.draft-today { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); gap: 4px 12px; font-size: 13px; }
 .usage-num { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .usage-num b { font-size: 26px; }
 .usage-list { margin: 8px 0 0; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }

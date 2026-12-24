@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS questions (
 CREATE INDEX IF NOT EXISTS idx_q_product ON questions(product, status);
 CREATE INDEX IF NOT EXISTS idx_q_first_seen ON questions(first_seen);
 
+-- 검토용 초안을 시도한 질문. 답변완료·직원 실적과 별개이며 본문은 저장하지 않는다.
+CREATE TABLE IF NOT EXISTS kin_draft_attempts (
+    doc_id     TEXT PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    state      TEXT NOT NULL
+);
+
 -- 상위노출 확인 1회 (검색어 × 검색 위치)
 CREATE TABLE IF NOT EXISTS exposure_checks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

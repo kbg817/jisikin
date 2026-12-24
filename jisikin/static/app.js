@@ -569,6 +569,18 @@ async function loadList(opts = {}) {
   if (state.view !== "feed") return;
   items = data.items.map((q) => ({ ...q, id: q.doc_id, kind: "question" }));
   renderList(opts);
+  // 자동 새로고침 사이에 도착한 초안은 열어 둔 빈 칸에만 표시해요. 직접 쓰다가 지운 칸도 그대로 둬요.
+  if (opts.keep && selectedId && itemById(selectedId)?.draft?.trim()) {
+    const card = $("#work .work-card[data-has-draft='0']");
+    const ta = card?.querySelector(".draft textarea");
+    if (card?.dataset.id === selectedId && ta && !ta.value && !ta.dataset.edited &&
+        !card.matches(":focus-within") && !card.querySelector("button:disabled")) {
+      const work = $("#work");
+      const scroll = work.scrollTop;
+      openWork(selectedId);
+      work.scrollTop = scroll;
+    }
+  }
 }
 
 async function loadSocial(opts = {}) {
@@ -731,10 +743,11 @@ function rowHtml(q) {
   // 본 글 표시는 할 일 목록에서만 (직원마다 따로): 안 본 글 = 초록 점 + 굵은 제목, 본 글 = 회색 제목
   const look = done ? "done" : q.seen ? "seen" : "unseen";
   const seenTxt = q.seen && q.status === "new" ? '<span class="seen-txt">본 글</span>' : "";
+  const draftTxt = !done && q.draft?.trim() ? '<b class="ok-txt">초안 있음</b>' : "";
   return `
   <button type="button" class="row ${q.id === selectedId ? "sel" : ""} ${look} ${!q.product ? "low" : ""}" data-id="${esc(q.id)}">
     ${look === "unseen" ? '<span class="unseen-dot" aria-hidden="true"></span>' : ""}<span class="r-title">${look === "unseen" ? '<span class="sr">안 본 글: </span>' : ""}${esc(q.title)}</span>
-    <span class="r-meta">${productDot(p, lowProduct)}${answerText(q)}<span>${time}</span>${isRecent(q, 3) ? '<span class="new-txt">새 글</span>' : ""}${statusLabel(q)}${seenTxt}</span>
+    <span class="r-meta">${productDot(p, lowProduct)}${answerText(q)}<span>${time}</span>${draftTxt}${isRecent(q, 3) ? '<span class="new-txt">새 글</span>' : ""}${statusLabel(q)}${seenTxt}</span>
   </button>`;
 }
 
@@ -1356,14 +1369,17 @@ function myToday() {
 
 async function draft(card, btn) {
   const id = card.dataset.id;
-  const q = itemById(id);
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = "쓰는 중…";
   try {
     // 질문이 여러 제품에 걸려 있으면 지금 보고 있는 제품 탭 기준으로 초안을 쓴다
-    const data = await api(itemPath(card, "/draft"), card.dataset.kind === "social" ? {} : { product: state.product || "" });
+    const data = await api(itemPath(card, "/draft"), card.dataset.kind === "social" ? {} : {
+      product: state.product || "", only_if_empty: btn.dataset.act === "draft",
+    });
+    const q = itemById(id); // 초안을 기다리는 사이에 목록이 갱신될 수 있어요.
     if (q) { q.draft = data.draft; q.draft_calc = data.calc; }
+    if (state.view === "feed" && q?.kind === "question") setRowsStatus(id);
     if (selectedId === id && q) {
       openWork(id);
       $("#work .draft textarea")?.focus();
@@ -1398,6 +1414,7 @@ function refreshBytes(card) {
 document.addEventListener("input", (ev) => {
   const ta = ev.target.closest(".work-card .draft textarea");
   if (!ta) return;
+  ta.dataset.edited = "1";
   const card = ta.closest(".card");
   const q = itemById(card.dataset.id);
   if (q) q.draft = ta.value; // 작업 칸을 다시 그려도 쓴 내용이 남게
