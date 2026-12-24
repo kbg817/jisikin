@@ -8,6 +8,7 @@
     <p>등록한 검색어로 찾은 클립 영상을 AI가 보고, 영상 내용에 맞는 댓글 초안을 써 둬요.</p>
   </div>
   <div class="th-quota cl-stats" id="cl-stats"></div>
+  {% if user.role == "admin" %}<a class="btn primary" href="/clip/review">댓글 검토 · 등록</a>{% endif %}
 </header>
 <div class="pills" id="cl-pills"></div>
 <div id="cl-notice"></div>

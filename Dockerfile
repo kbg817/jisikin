@@ -13,6 +13,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY jisikin ./jisikin
+COPY clip_extension ./clip_extension
 COPY config.example.yaml .env.example ./
 
 # 설정·API 키·DB 는 /app/data (영구 디스크)에 저장된다

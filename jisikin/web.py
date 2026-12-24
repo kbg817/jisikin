@@ -16,7 +16,7 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import auth, link
+from . import auth, clip_review, link
 from . import config as config_mod
 from .collector import collect, effective_interval, estimate_api_calls_per_day, make_client, resolve_mode
 from .config import AppConfig, ConfigError
@@ -545,7 +545,8 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             if request.method == "GET" and not request.path.startswith("/api/"):
                 return redirect(url_for("threads_explore"))
             abort(403)
-        if user or request.endpoint in ("login", "static", "healthz", "sso", "link_summary", "link_deactivate") + threads_review.PUBLIC_ENDPOINTS:
+        if user or request.endpoint in ("login", "static", "healthz", "sso", "link_summary", "link_deactivate",
+                                        "clip_device_request") + threads_review.PUBLIC_ENDPOINTS:
             return None
         if request.path.startswith("/api/"):
             return jsonify(error="로그인이 필요합니다"), 401
@@ -573,6 +574,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
 
     threads_web.register(app, state, require_api_header, admin_required, people)  # [쓰레드] 칸
     clip_web.register(app, state, require_api_header, admin_required, people)  # [네이버 클립] 칸
+    clip_review.register(app, state, require_api_header, admin_required)
     threads_connect.register(app, state, check_csrf, admin_required)  # [설정] > [쓰레드 연결하기]
     threads_review.register(app, state, check_csrf, require_api_header, admin_required)  # [직접 찾기] · Meta 앱 검토 준비
 

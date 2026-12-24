@@ -84,7 +84,7 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 3000);
 }
 async function api(path, body) {
-  const opts = body === undefined ? {} : {
+  const opts = body === undefined ? {cache: "no-store"} : {
     method: "POST", headers: { "Content-Type": "application/json", "X-Jisikin": "1" }, body: JSON.stringify(body),
   };
   const res = await fetch(path, opts);
@@ -174,13 +174,22 @@ async function loadList() {
   const d = await api(`/api/clip/list?${q}`);
   S.items = d.items;
   S.done = d.done;
-  if (S.sel && !S.items.find((x) => x.media_id === S.sel)) { S.sel = ""; S.cur = null; }
+  const selected = S.items.find(x => x.media_id === S.sel);
+  if (S.sel && !selected) { S.sel = ""; S.cur = null; }
+  if (selected && S.cur?.item) S.cur.item.review_state = selected.review_state;
   renderList();
   if (!S.sel && wide() && S.items[0]) openItem(S.items[0].media_id, true);
   else renderWork();
 }
 
+const reviewLabels = {
+  queued: "가상 PC 등록 대기", checking: "가상 PC 영상 확인 중", sending: "가상 PC 등록 중",
+  uncertain: "등록 여부 확인 필요", sent: "승인한 댓글 등록 완료",
+};
+
 function watchTag(x) {
+  const label = reviewLabels[x.review_state];
+  if (label) return `<span class="th-tag ${x.review_state === "uncertain" ? "bad" : "good"}">${label}</span>`;
   if (x.watch === "done") return x.watch_mode === "thumb" ? '<span class="th-tag">AI가 사진만 봤어요</span>' : '<span class="th-tag good">AI가 봤어요</span>';
   if (x.watch === "watching") return '<span class="th-tag cl-tag-watch">AI가 보는 중…</span>';
   if (x.watch === "failed") return '<span class="th-tag bad">AI가 못 봤어요</span>';
@@ -206,7 +215,7 @@ function doneHtml(x) {
   return `<div class="row has-thumb cl-row cl-done">
     ${thumbHtml(x)}
     <span class="r-main"><span class="r-title">${esc(x.title || "(제목 없음)")}</span>
-      <span class="r-meta"><span class="ok-txt">댓글 달았어요</span><span>${esc(relTime(x.done_at))}</span>
+      <span class="r-meta"><span class="ok-txt">${reviewLabels[x.review_state] || "댓글 달았어요"}</span><span>${esc(relTime(x.done_at))}</span>
         <a href="${esc(x.url)}" target="_blank" rel="noopener">클립에서 보기 ↗</a></span></span>
   </div>`;
 }
@@ -266,14 +275,37 @@ async function openItem(mid, auto = false) {
   }
   if (S.sel !== mid) return;
   S.cur = { item: d.item, watch: d.watch, loaded: true };
-  if (d.item.status === "new") {
+  if (x) x.review_state = d.item.review_state;
+  setListWatch(mid, d.watch);
+  if (d.item.status === "new" && !reviewLabels[d.item.review_state]) {
     api(`/api/clip/item/${encodeURIComponent(mid)}/status`, { status: "opened" }).catch(() => {});
     if (x) x.status = "opened";
     $(`[data-clip="${CSS.escape(mid)}"]`)?.classList.add("cl-opened");
   }
   renderWork();
-  if (!d.watch && S.meta.ai) startWatch(mid, false);
+  if (!d.watch && S.meta.ai && !reviewLabels[d.item.review_state]) startWatch(mid, false);
   else schedulePoll();
+}
+
+// 관리자가 다른 화면에서 승인했을 수 있다. 복사·편집 바로 전에 다시 확인한다.
+async function canWork(mid) {
+  try {
+    const {item, watch} = await api(`/api/clip/item/${encodeURIComponent(mid)}`);
+    if (item?.media_id !== mid || !item.review_state) throw new Error("영상 상태를 확인하지 못했어요.");
+    if (!reviewLabels[item.review_state]) return true;
+    const row = S.items.find(x => x.media_id === mid);
+    if (row) row.review_state = item.review_state;
+    setListWatch(mid, watch);
+    if (S.sel === mid) {
+      S.cur = {item, watch, loaded: true};
+      $("#cl-dialog").close();
+      renderWork();
+    }
+    toast(reviewLabels[item.review_state] + " · 수동 작업을 멈췄어요.");
+  } catch (e) {
+    toast(e.message);
+  }
+  return false;
 }
 
 async function startWatch(mid, force) {
@@ -511,6 +543,11 @@ function renderWork() {
   if (!S.sel || !S.cur?.item) { box.innerHTML = ""; document.body.classList.remove("working"); return; }
   const it = S.cur.item;
   const w = S.cur.watch;
+  const lock = reviewLabels[it.review_state];
+  const notice = lock ? `<div class="cl-warn"><b>${lock}</b><br>
+    같은 영상에 댓글이 두 번 올라가지 않도록 수동 작업을 멈췄어요.
+    ${S.meta.admin ? '<a href="/clip/review">댓글 검토 · 등록에서 확인하기</a>' : "관리자에게 문의해 주세요."}
+    </div><button type="button" class="btn" data-act="check-review">상태 다시 확인</button>` : "";
   const facts = [it.author ? `<b>${esc(it.author)}</b>` : "", esc(relTime(it.published_at || it.first_seen)),
     it.views != null ? `조회 ${shortNum(it.views)}` : "", it.duration ? mmss(it.duration) : ""].filter(Boolean);
   box.innerHTML = `<div class="work-card cl-work">
@@ -518,10 +555,9 @@ function renderWork() {
     <div class="w-meta">${facts.map((f) => `<span>${f}</span>`).join("")}
       <a class="w-right" href="${esc(clipUrl(it))}" target="_blank" rel="noopener">클립에서 보기 ↗</a></div>
     <h2 class="w-title">${esc(it.title || "(제목 없음)")}</h2>
-    ${aiHtml(it, w)}
+    ${lock ? notice : aiHtml(it, w)}
     ${it.reason ? `<p class="callout">골라 둔 이유: ${esc(it.reason)}</p>` : ""}
-    ${draftHtml(it, w)}
-    ${stepsHtml(it, w)}
+    ${lock ? "" : draftHtml(it, w) + stepsHtml(it, w)}
   </div>`;
   const ed = $("#cl-text");
   if (ed && ed.contentEditable !== "plaintext-only") ed.contentEditable = "true";  // plaintext-only 를 모르는 브라우저
@@ -533,7 +569,8 @@ function queueSave(mid) {
   const text = (S.edits[mid] || {})[style];
   clearTimeout(S.saveTimer);
   if (S.cur?.watch?.status !== "done" || text == null) return;
-  S.saveTimer = setTimeout(() => {
+  S.saveTimer = setTimeout(async () => {
+    if (!await canWork(mid) || S.edits[mid]?.[style] !== text) return;
     api(`/api/clip/item/${encodeURIComponent(mid)}/draft`, { style, text }).then(() => {
       const w = S.cur?.item?.media_id === mid ? S.cur.watch : null;
       if (w) w.comments = { ...(w.comments || {}), [style]: text };
@@ -698,8 +735,12 @@ document.addEventListener("click", async (ev) => {
   const act = t.closest("[data-act]")?.dataset.act;
   if (!act) return;
   const mid = S.sel;
+  if (["rewatch", "rewrite", "heard", "plain", "fix", "copy", "done", "skip"].includes(act)) {
+    if (!mid || !await canWork(mid) || S.sel !== mid || !t.isConnected) return;
+  }
   switch (act) {
     case "collect": collect(); break;
+    case "check-review": if (mid) openItem(mid); break;
     case "close":
       S.sel = "";
       S.cur = null;
@@ -727,8 +768,9 @@ document.addEventListener("click", async (ev) => {
     case "copy": {
       const text = finalText(mid);
       if (!text) { toast("댓글이 비어 있어요"); break; }
+      const url = clipUrl(S.cur.item);
       await copyText(text);
-      window.open(clipUrl(S.cur.item), "_blank", "noopener");
+      window.open(url, "_blank", "noopener");
       toast("복사했어요. 클립 댓글 칸에 붙여넣으세요");
       break;
     }
