@@ -24,7 +24,10 @@ from .storage import iso, now_kst
 
 HOST_PLACEHOLDER = "center.invalid"
 EXTENSION_FILES = ("manifest.json", "popup.html", "popup.css", "popup.js", "worker.js", "clip_page.js")
+# clip_device.paused = 0 실행, 1 관리자 재개 대기, 2 구버전 확장 업데이트 대기.
+UPDATE_REQUIRED = 2
 REASONS = {
+    "temporary": "네이버에 ‘일시적인 오류’가 떠서 등록 전에 멈췄어요. 가상 PC에서 [클립 원문 열기]로 확인해 주세요.",
     "login": "가상 PC의 크롬에서 네이버 로그인 상태를 확인해 주세요.",
     "blocked": "로그인이나 추가 인증이 필요하거나 댓글을 쓸 수 없어요. 네이버 화면을 확인해 주세요.",
     "mismatch": "승인한 영상과 채널이 맞는지 확인할 수 없어요.",
@@ -95,6 +98,7 @@ def _digest(value):
 def _device(c, now):
     row = c.execute("SELECT * FROM clip_device").fetchone()
     return dict(paired=bool(row["digest"]), paused=bool(row["paused"]), last_seen=row["last_seen"],
+                needs_update=row["paused"] == UPDATE_REQUIRED,
                 online=bool(row["last_seen"] and row["last_seen"] >= iso(now - timedelta(minutes=3))))
 
 
@@ -219,6 +223,11 @@ def _admin_action(c, mid, data, products, now):
     return jsonify(item=_item(_row(c, mid), products, frames))
 
 
+def _pause(c, now, reason=1):
+    c.execute("UPDATE clip_device SET paused=?", (reason,))
+    c.execute("UPDATE clip_approvals SET state='queued', lease='', updated_at=? WHERE state='checking'", (iso(now),))
+
+
 def _configure(c, action, now):
     token = ""
     if action in ("pair", "disconnect"):
@@ -230,10 +239,12 @@ def _configure(c, action, now):
         c.execute("""UPDATE clip_approvals SET state='uncertain', lease='', updated_at=?, reason='unverified'
                      WHERE state='sending'""", (iso(now),))
     elif action in ("pause", "resume"):
-        paused = action == "pause"
-        c.execute("UPDATE clip_device SET paused=?", (int(paused),))
-        if paused:
-            c.execute("UPDATE clip_approvals SET state='queued', lease='', updated_at=? WHERE state='checking'", (iso(now),))
+        if _device(c, now)["needs_update"]:
+            return _error("가상 PC의 확장 프로그램을 업데이트한 뒤 연결을 확인해 주세요.")
+        if action == "pause":
+            _pause(c, now)
+        else:
+            c.execute("UPDATE clip_device SET paused=0")
     else:
         return _error("지원하지 않는 요청이에요.", 400)
     return jsonify(device=_device(c, now), **({"token": token} if token else {}))
@@ -282,11 +293,11 @@ def _report(c, op, data, products, now):
     elif (state == "checking" and status == "failed") or (state == "sending" and status in ("failed", "uncertain")):
         if state == "sending":
             status, code = "uncertain", "unverified"
-        elif code not in ("login", "blocked", "page", "existing", "mismatch"):
+        elif code not in ("login", "blocked", "page", "existing", "mismatch", "temporary"):
             code = "page"
         c.execute("""UPDATE clip_approvals SET state=?, lease='', reason=?, updated_at=?
                      WHERE media_id=?""", (status, code, at, mid))
-        if code in ("login", "blocked", "unverified", "page"):
+        if code in ("login", "blocked", "unverified", "page", "temporary"):
             c.execute("UPDATE clip_device SET paused=1")
     else:
         return _error()
@@ -427,8 +438,17 @@ def register(app, state, require_api_header, admin_required):
             c.execute("UPDATE clip_device SET last_seen=?", (iso(now),))
             if op == "ping":
                 return jsonify(ok=True, paused=_device(c, now)["paused"])
+            data = _body()
+            # 구버전은 새 주소를 거부한다. 배포 직전에 받은 작업도 등록 전이라면 대기로 돌린다.
+            if op in ("poll", "begin") and data.get("viewer") != "shorts":
+                _pause(c, now, UPDATE_REQUIRED)
+                if op == "begin":
+                    return _error("가상 PC의 확장 프로그램을 업데이트해 주세요.")
+                return jsonify(job=None, paused=True)
             if op == "poll":
+                # 업데이트 후에도 관리자가 대기 목록을 확인하고 재개할 때까지 정지 상태를 유지한다.
+                c.execute("UPDATE clip_device SET paused=1 WHERE paused=?", (UPDATE_REQUIRED,))
                 return _poll(c, active, now)
             if op in ("begin", "result"):
-                return _report(c, op, _body(), active, now)
+                return _report(c, op, data, active, now)
             return _error("알 수 없는 요청이에요.", 404)

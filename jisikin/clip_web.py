@@ -215,7 +215,15 @@ def month_stats(store: Store, now: datetime | None = None) -> dict:
     }
 
 
-ITEM_KEYS = "post_id url title body author author_url thumbnail published_at views likes comments duration status first_seen".split()
+ITEM_KEYS = "post_id title body author author_url thumbnail published_at views likes comments duration status first_seen".split()
+
+
+def _item(post: dict) -> dict:
+    """예전에 저장된 영상도 영상 번호로 현재 원문 주소를 만든다."""
+    mid = clip.media_of(post["post_id"])
+    item = {k: post.get(k) for k in ITEM_KEYS}
+    item.update(media_id=mid, url=clip.CLIP_URL.format(mid))
+    return item
 
 
 def register(app, state, require_api_header, admin_required, people) -> None:
@@ -306,13 +314,13 @@ def register(app, state, require_api_header, admin_required, people) -> None:
         done = store.list_social("clip", product=pid or None, status="answered", sort="status", limit=10)
         mids = [clip.media_of(r["post_id"]) for r in rows]
         seen = clip.watch_rows(store, mids)
-        states = review_states(mids + [clip.media_of(r["post_id"]) for r in done])
+        done_mids = [clip.media_of(r["post_id"]) for r in done]
+        states = review_states(mids + done_mids)
         now = now_kst()
         items = []
         for r in rows:
-            mid = clip.media_of(r["post_id"])
-            it = {k: r.get(k) for k in ITEM_KEYS}
-            it["media_id"] = mid
+            it = _item(r)
+            mid = it["media_id"]
             it["review_state"] = states.get(mid, "draft")
             it["body"] = (r.get("body") or "")[:300]
             w = seen.get(mid)
@@ -326,9 +334,9 @@ def register(app, state, require_api_header, admin_required, people) -> None:
             items.append(it)
         return jsonify(
             items=items,
-            done=[{"media_id": clip.media_of(d["post_id"]), "title": d.get("title") or "", "thumbnail": d.get("thumbnail") or "",
-                   "review_state": states.get(clip.media_of(d["post_id"]), "draft"),
-                   "duration": d.get("duration"), "done_at": d.get("status_changed_at"), "url": d.get("url")} for d in done],
+            done=[{"media_id": mid, "title": d.get("title") or "", "thumbnail": d.get("thumbnail") or "",
+                   "review_state": states.get(mid, "draft"), "duration": d.get("duration"),
+                   "done_at": d.get("status_changed_at"), "url": clip.CLIP_URL.format(mid)} for mid, d in zip(done_mids, done)],
         )
 
     @app.get("/api/clip/item/<media_id>")
@@ -336,8 +344,7 @@ def register(app, state, require_api_header, admin_required, people) -> None:
         post, err = post_or_404(media_id)
         if err:
             return err
-        it = {k: post.get(k) for k in ITEM_KEYS}
-        it["media_id"] = media_id
+        it = _item(post)
         it["body"] = (post.get("body") or "")[:2000]
         f = clip.found_info(store, [post["post_id"]]).get(post["post_id"]) or {}
         p = product_of(state, post)

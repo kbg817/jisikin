@@ -368,6 +368,24 @@ def test_clip_page_list_and_meta(web):
     assert client.get("/api/clip/item/not-an-id").status_code == 404
 
 
+def test_clip_links_for_new_and_previously_saved_videos(web):
+    state, client, _ = web
+    expected = "https://m.naver.com/shorts/?seedMediaId={}&serviceType=CLIP"
+    old = "https://clip.naver.com/contents?serviceType=CLIP&seedMediaId={}&seedMediaType=SHORT_FORM"
+    # 배포 전 저장된 할 일과 완료 영상은 다시 수집하지 않아도 새 주소로 열려야 한다.
+    with state.store._conn() as c:
+        for mid in (MID1, MID2):
+            c.execute("UPDATE social_posts SET url=? WHERE post_id=?", (old.format(mid), clip.post_id(mid)))
+    state.store.set_social_status(clip.post_id(MID2), "answered", by="kim")
+    data = client.get("/api/clip/list?product=chidifit").get_json()
+    assert {row["media_id"]: row["url"] for row in data["items"]} == {
+        MID1: expected.format(MID1), MID3: expected.format(MID3),
+    }
+    assert data["done"][0]["url"] == expected.format(MID2)
+    assert client.get(f"/api/clip/item/{MID1}").get_json()["item"]["url"] == expected.format(MID1)
+    assert state.store.get_social(clip.post_id(MID3))["url"] == expected.format(MID3)
+
+
 def test_watch_rewrite_and_done_flow(web):
     state, client, msgs = web
     store = state.store

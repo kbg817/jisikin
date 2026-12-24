@@ -129,8 +129,6 @@ async function copyText(text) {
 const productOf = (id) => S.meta.products.find((p) => p.id === id);
 const product = () => productOf(S.product) || S.meta.products[0];
 const wide = () => window.innerWidth > 1279;
-const phone = () => window.matchMedia("(max-width: 860px)").matches;
-const clipUrl = (it) => (phone() ? `https://m.naver.com/shorts/?serviceType=CLIP&mediaType=VOD&seedMediaId=${encodeURIComponent(it.media_id)}` : it.url);
 const frameUrl = (mid, n) => `/api/clip/item/${encodeURIComponent(mid)}/frame/${n}.jpg`;
 
 // ---------------------------------------------------------------- 머리 · 제품 알약
@@ -553,7 +551,7 @@ function renderWork() {
   box.innerHTML = `<div class="work-card cl-work">
     <div class="w-top"><button type="button" class="back" data-act="close">← 목록</button></div>
     <div class="w-meta">${facts.map((f) => `<span>${f}</span>`).join("")}
-      <a class="w-right" href="${esc(clipUrl(it))}" target="_blank" rel="noopener">클립에서 보기 ↗</a></div>
+      <a class="w-right" href="${esc(it.url)}" target="_blank" rel="noopener">클립에서 보기 ↗</a></div>
     <h2 class="w-title">${esc(it.title || "(제목 없음)")}</h2>
     ${lock ? notice : aiHtml(it, w)}
     ${it.reason ? `<p class="callout">골라 둔 이유: ${esc(it.reason)}</p>` : ""}
@@ -768,7 +766,7 @@ document.addEventListener("click", async (ev) => {
     case "copy": {
       const text = finalText(mid);
       if (!text) { toast("댓글이 비어 있어요"); break; }
-      const url = clipUrl(S.cur.item);
+      const url = S.cur.item.url;
       await copyText(text);
       window.open(url, "_blank", "noopener");
       toast("복사했어요. 클립 댓글 칸에 붙여넣으세요");

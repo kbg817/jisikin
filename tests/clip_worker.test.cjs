@@ -10,7 +10,7 @@ const code = "A".repeat(43);
 const mid = "ab".repeat(16);
 const job = {
   media_id: mid, lease: "test-only", text: "확인한 문구",
-  url: "https://clip.naver.com/contents?serviceType=CLIP&seedMediaId=" + mid + "&seedMediaType=SHORT_FORM",
+  url: "https://m.naver.com/shorts/?seedMediaId=" + mid + "&serviceType=CLIP",
   author: "김직원", author_url: "",
 };
 
@@ -81,7 +81,8 @@ test("연결 전에 점검하고 팝업 응답과 저장 정보에 작업 내용
   assert.equal([...f.alarms.values()][0].periodInMinutes, 1);
   await f.poll();
   assert.deepEqual(f.requests.map(r => r.route), ["ping", "poll", "begin", "result"]);
-  assert.deepEqual(f.requests[2].body, { media_id: mid, lease: job.lease, text: job.text });
+  assert.deepEqual(f.requests[1].body, { viewer: "shorts" });
+  assert.deepEqual(f.requests[2].body, { media_id: mid, lease: job.lease, text: job.text, viewer: "shorts" });
   assert.deepEqual(f.requests[3].body, { media_id: mid, lease: job.lease, status: "sent", code: "" });
   assert.equal((await f.send("status")).state, "sent");
   for (const value of [job.text, job.author, job.lease, mid]) assert.ok(!JSON.stringify(f.stored).includes(value));
@@ -101,6 +102,8 @@ test("잘못된 코드나 연결 실패는 저장하지 않는다", async () => 
 
 test("정지·빈 대기열·승인 주소 불일치·연결 해제 시 화면을 열지 않는다", async () => {
   for (const data of [{ paused: true, job }, { paused: false, job: null },
+    { paused: false, job: { ...job, url: job.url.replace(mid, "B".repeat(32)) } },
+    { paused: false, job: { ...job, url: job.url.replace("/shorts/", "/") } },
     { paused: false, job: { ...job, url: job.url + "#other" } }, { error: 401 }]) {
     const f = fixture({ reply: (route) => route === "poll" ? data : undefined });
     await f.send("connect", { code });
@@ -180,4 +183,13 @@ test("센터에 결과를 전달하지 못해도 작업을 반복하지 않는�
   assert.equal(f.requests.filter(r => r.route === "begin").length, 1);
   assert.equal(f.requests.filter(r => r.route === "result").length, 2);
   assert.equal(f.actions.length, 1);
+});
+
+test("영상 열기 오류는 등록 허가를 요청하지 않고 그대로 보고한다", async () => {
+  const f = fixture({review: async () => ({status: "failed", code: "temporary"})});
+  await f.send("connect", {code});
+  await f.poll();
+  assert.deepEqual(f.requests.map(r => r.route), ["ping", "poll", "result"]);
+  assert.equal(f.requests.at(-1).body.code, "temporary");
+  assert.equal((await f.send("status")).state, "temporary");
 });

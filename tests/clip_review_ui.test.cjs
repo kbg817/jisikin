@@ -43,6 +43,21 @@ test("장면 확대와 문구 검토 후 체크한 한 건만 승인하고 취�
     const cards = page.locator(".rv-card"), card = cards.first();
     await cards.nth(1).waitFor();
     assert.equal(await card.locator("h2 b").count(), 0);
+    assert.equal(await card.locator(".rv-open").getAttribute("href"),
+      "https://m.naver.com/shorts/?seedMediaId=" + items[0].media_id + "&serviceType=CLIP");
+    device.paused = device.needs_update = true;
+    await page.locator("#rv-refresh").click();
+    await page.locator("#rv-refresh:enabled").waitFor();
+    assert.match(await page.locator("#rv-device-note").innerText(), /업데이트/);
+    assert(await page.locator('[data-device="resume"]').isDisabled());
+    await page.locator(".rv-guide summary").click();
+    assert.equal(await page.locator(".rv-guide a[download]:visible").count(), 1);
+    assert.match(await page.locator(".rv-guide").innerText(), /1\.1\.0/);
+    assert.doesNotMatch(await page.locator(".rv-guide").innerText(), /처음 연결할 때/);
+    await page.locator(".rv-guide summary").click();
+    device.paused = device.needs_update = false;
+    await page.locator("#rv-refresh").click();
+    await page.locator("#rv-refresh:enabled").waitFor();
     for (const width of [320, 390, 1440]) {
       await page.setViewportSize({width, height: 900});
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

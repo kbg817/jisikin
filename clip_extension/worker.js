@@ -85,8 +85,7 @@ function validJob(job) {
     && typeof job.lease === "string" && job.lease.trim()
     && typeof job.author === "string" && job.author.trim()
     && typeof job.text === "string" && job.text.trim() && Array.from(job.text).length <= 3000
-    && job.url === "https://clip.naver.com/contents?serviceType=CLIP&seedMediaId=" +
-      job.media_id + "&seedMediaType=SHORT_FORM";
+    && job.url === "https://m.naver.com/shorts/?seedMediaId=" + job.media_id + "&serviceType=CLIP";
 }
 
 async function processJob(token, job) {
@@ -96,7 +95,7 @@ async function processJob(token, job) {
     if (asked) return false;
     asked = true;
     try {
-      await request("begin", token, { media_id, lease, text });
+      await request("begin", token, { media_id, lease, text, viewer: "shorts" });
       began = true;
     } catch (e) {
       revoked = e === AUTH;
@@ -112,7 +111,7 @@ async function processJob(token, job) {
   if (revoked) throw AUTH;
   // 시작 허가 전에는 실패만, 허가 뒤에는 확인된 성공 또는 확인 필요만 기록한다.
   const status = !began ? "failed" : outcome?.status === "sent" && !outcome.code ? "sent" : "uncertain";
-  const allowed = ["login", "unverified", "mismatch", "page", "existing", "blocked"];
+  const allowed = ["login", "unverified", "mismatch", "page", "existing", "blocked", "temporary"];
   const code = status === "sent" ? "" : allowed.includes(outcome?.code) ? outcome.code : "";
   const result = { media_id, lease, status, code };
   // 응답이 끊겨도 같은 처리 결과만 한 번 더 전송한다. 화면 동작은 반복하지 않는다.
@@ -134,7 +133,7 @@ async function poll() {
   try {
     device = await readDevice();
     if (!device?.token) return;
-    const { job, paused } = await request("poll", device.token);
+    const { job, paused } = await request("poll", device.token, { viewer: "shorts" });
     let state;
     if (paused) state = "paused";
     else if (job === null) state = "waiting";
