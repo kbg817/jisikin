@@ -219,6 +219,33 @@
       {% endfor %}
     </section>
 
+    <section class="panel" id="kin-drafts">
+      <h2>지식iN 초안 미리 쓰기
+        <span class="muted">{{ ("하루 최대 " ~ kin_drafts.daily ~ "건") if kin_drafts.daily else "꺼짐" }}</span>
+      </h2>
+      {% if kin_drafts_saved %}<div class="ok" role="status">초안 설정을 저장했어요.</div>{% endif %}
+      <p class="lead">수집할 때마다 최근 24시간 안에 찾은 새 질문 중 본문을 확인한 글만 골라 답하기 좋은 순으로 초안을 써요.
+        네이버에 등록하고 답변 완료를 표시하는 일은 직접 해 주세요.</p>
+      <form class="draft-limit" method="post" action="/settings/kin-drafts">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="kin-daily">하루 최대</label>
+        <input type="number" id="kin-daily" name="daily" value="{{ kin_drafts.daily }}" min="0" step="1" required
+               inputmode="numeric" aria-describedby="kin-limit-note">건
+        <button type="submit" class="btn primary">저장</button>
+      </form>
+      <p class="note" id="kin-limit-note">0을 저장하면 꺼져요. AI 비용이 추가로 들고, 실패한 시도도 하루 한도에 포함돼요.</p>
+      {% if not ai_ok %}<p class="note"><a href="#connections">연결 상태</a>에서 Claude API 키를 넣어야 초안을 쓸 수 있어요.</p>{% endif %}
+      {% if not interval %}<p class="note">새 질문 자동 수집이 꺼져 있어요. 직접 새 질문을 찾을 때만 초안을 준비해요.</p>{% endif %}
+      <div class="draft-today">
+        <b>오늘 {{ kin_drafts.attempts }}건 시도</b>
+        <span>저장 {{ kin_drafts.ready }}건</span>
+        {% if kin_drafts.pending %}<span>작성 중 {{ kin_drafts.pending }}건</span>{% endif %}
+        {% if kin_drafts.skipped %}<span>건너뜀 {{ kin_drafts.skipped }}건</span>{% endif %}
+        {% if kin_drafts.failed %}<span class="bad-txt">실패 {{ kin_drafts.failed }}건</span>{% endif %}
+        <span class="muted">한국 시간 기준</span>
+      </div>
+    </section>
+
     <section class="panel" id="ai-usage">
       <h2>AI 사용량 · 이번 달</h2>
       <div class="usage-num">
@@ -313,6 +340,14 @@
 
 {% block scripts %}
 <script>
+document.querySelector("#kin-drafts form").addEventListener("submit", (ev) => {
+  const limit = document.getElementById("kin-daily");
+  if (limit.valueAsNumber > Number(limit.defaultValue) &&
+      !confirm(`하루 최대 ${limit.valueAsNumber.toLocaleString("ko-KR")}건의 초안을 미리 쓸까요? AI 사용료가 추가로 들어요.`)) {
+    ev.preventDefault();
+  }
+});
+
 // [키 넣기]: 누를 때만 입력 칸이 열림
 document.querySelectorAll("[data-key-toggle]").forEach((btn) => {
   btn.addEventListener("click", () => {
