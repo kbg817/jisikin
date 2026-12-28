@@ -4,6 +4,7 @@ PC 에서 혼자 쓸 때는 로그인 없이, 서버에 올려 여러 명이 쓸
 """
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import threading
@@ -716,6 +717,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             # 수집을 멈춘 제품: 탭에는 없고, 예전 작업 기록에 제품 이름을 보여줄 때만 씀
             paused_products=[{"id": p.id, "name": p.name, "color": p.color} for p in cfg.paused],
             counts=state.store.todo_counts(cfg.settings.max_age_days),
+            redo=state.store.redo_count(),  # 답변이 지워져 다시 답변할 질문
             running=state.running,
             running_kind=state.running_kind,
             last_run=runs[0] if runs else None,
@@ -773,6 +775,9 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
     def question_item(r: dict) -> dict:
         item = {k: r.get(k) for k in QUESTION_KEYS}
         item["body"] = (r.get("body") or "")[:600]
+        item["redo"] = bool(r.get("redo_at")) and r.get("status") in TODO_STATUSES
+        if item["redo"]:
+            item["old_answer"] = json.loads(r["redo_prev"]).get("draft") or ""  # 전에 올린 답변 (참고용)
         return item
 
     @app.get("/api/questions")
@@ -789,6 +794,7 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             sort=a.get("sort", "priority"),
             seen_by=g.user["username"],
             unseen=a.get("unseen") == "1",
+            redo=a.get("redo") == "1",
         )
         return jsonify(items=[question_item(r) for r in rows])
 
@@ -1038,10 +1044,25 @@ def create_app(state: AppState, behind_proxy: bool = False) -> Flask:
             item = {k: r.get(k) for k in (
                 "item_id platform url title product draft status_by status_changed_at thumbnail is_short views comments"
             ).split()}
-            item["check"] = checks.get(r["item_id"])
+            chk = checks.get(r["item_id"])
+            if chk and r["platform"] == "kin" and chk["checked_at"] < (r.get("status_changed_at") or ""):
+                chk = None  # 다시 답변하기 전의 결과 — 새 답변은 아직 확인 전
+            item["check"] = chk
             item["exposure"] = exposed.get(r["item_id"])
             items.append(item)
         return jsonify(items=items)
+
+    @app.post("/api/results/redo")
+    def api_results_redo():
+        """지워진 지식iN 답변의 질문을 새 질문에 다시 넣기 (undo: true 면 방금 한 것을 취소)."""
+        require_api_header()
+        data = request.get_json(silent=True) or {}
+        ids = data.get("ids")
+        if not isinstance(ids, list) or not ids or len(ids) > 5000 or not all(isinstance(i, str) for i in ids):
+            return jsonify(error="잘못된 요청"), 400
+        if data.get("undo") is True:
+            return jsonify(ids=state.store.undo_redo(ids))
+        return jsonify(ids=state.store.redo_questions(ids, by=g.user["username"]))
 
     @app.post("/api/results/check")
     def api_results_check():

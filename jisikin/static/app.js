@@ -10,7 +10,7 @@ const state = {
   view: "feed", // feed: 새 질문 / exposure: 상위노출 글 / cafe · youtube · threads / results: 작업 결과
   kinView: "feed",
   product: "", category: "", status: "todo", sort: "priority",
-  unanswered: false, low: false, unseen: false, q: "", expUnanswered: true, expMode: "keyword",
+  unanswered: false, low: false, unseen: false, redo: false, q: "", expUnanswered: true, expMode: "keyword",
   sStatus: "todo", sSort: "priority", ytSort: "views", ytKind: "", sLow: false, sQ: "",
   rPlatform: "", rState: "", rBy: "",
 };
@@ -247,10 +247,24 @@ async function loadMeta() {
   renderChips();
   renderNotice();
   if (state.view === "results") renderResultsTools();
+  if (state.redo && !meta.redo) {  // 다시 답변할 질문을 다 끝냄 → 전체 목록으로
+    state.redo = false;
+    saveFilters();
+    if (state.view === "feed") loadList({ keep: true });
+  }
+  renderRedoToggle();
   if (wasRunning && !meta.running) loadList({ keep: true });
   wasRunning = meta.running;
   const newTotal = meta.counts.all ? meta.counts.all.new : Object.values(meta.counts.products).reduce((a, p) => a + p.new, 0);
   document.title = (newTotal ? `(${newTotal}) ` : "") + "답변·댓글 센터";
+}
+
+// [다시 답변 83]: 올린 답변이 지워져 새 질문에 다시 넣은 것만 보기. 하나도 없으면 숨김
+function renderRedoToggle() {
+  const el = $("#f-redo");
+  el.hidden = !meta.redo;
+  el.textContent = `다시 답변 ${num(meta.redo)}`;
+  el.setAttribute("aria-pressed", state.redo ? "true" : "false");
 }
 
 function pageDesc() {
@@ -560,7 +574,9 @@ async function loadList(opts = {}) {
   if (state.view === "results") return loadResults();
   if (state.view === "exposure") return loadExposure(opts);
   if (isSocial()) return loadSocial(opts);
-  const params = new URLSearchParams({
+  const params = state.redo && state.status === "todo" ? new URLSearchParams({
+    product: state.product, category: state.category, status: "todo", sort: state.sort, q: state.q, redo: "1",
+  }) : new URLSearchParams({
     product: state.product, category: state.category, status: state.status, sort: state.sort,
     unanswered: state.unanswered ? "1" : "", include_low: state.low ? "1" : "", q: state.q,
     unseen: state.unseen && state.status === "todo" ? "1" : "",
@@ -638,6 +654,9 @@ function emptyHtml() {
     }
     return `<div class="empty">해당하는 ${name}이 없어요.<br><span class="muted">위의 조건을 바꿔 보세요.</span></div>`;
   }
+  if (state.status === "todo" && state.redo) {
+    return `<div class="empty"><div class="big">여기에는 다시 답변할 질문이 없어요</div><span class="muted">[다시 답변]을 끄면 다른 질문이 보여요.</span></div>`;
+  }
   if (state.status === "todo" && state.unseen) {
     return `<div class="empty"><div class="big">안 본 질문을 다 봤어요</div><span class="muted">[안 본 글만]을 끄면 본 글도 다시 보여요.</span></div>`;
   }
@@ -714,12 +733,13 @@ function statusLabel(q, social) {
   const by = meta.auth && q.status_by ? ` · ${esc(personName(q.status_by))}` : "";
   if (q.status === "answered") return `<b>${social ? "댓글" : "답변"} 완료${by}</b>${doneTime(q.status_changed_at)}`;
   if (q.status === "skipped") return `<b>건너뜀${by}</b>${doneTime(q.status_changed_at)}`;
+  const redo = q.redo ? '<span class="redo-txt" title="전에 올린 답변이 지워져서 다시 답변할 질문이에요">다시 답변</span>' : "";
   // 다른 사람이 이미 열어본 글: 같은 질문에 두 명이 답하지 않도록 표시
   if (q.status === "opened" && meta.auth && q.status_by && q.status_by !== myName()) {
-    return `<span class="busy-txt" title="${esc(personName(q.status_by))} 님이 이 글을 열어봤어요">${esc(personName(q.status_by))} 확인 중</span>`;
+    return `${redo}<span class="busy-txt" title="${esc(personName(q.status_by))} 님이 이 글을 열어봤어요">${esc(personName(q.status_by))} 확인 중</span>`;
   }
-  if (q.status === "opened") return "<span>열어봄</span>";
-  return "";
+  if (q.status === "opened") return `${redo}<span>열어봄</span>`;
+  return redo;
 }
 
 const isRecent = (q, hours) => q.status === "new" && q.first_seen && (Date.now() - new Date(q.first_seen).getTime()) < hours * 3600 * 1000;
@@ -936,6 +956,10 @@ function workHtml(q) {
     ? `<p class="callout"><b>${esc(personName(q.status_by))}</b>님이 이 ${what}을 열어봤어요. 같은 ${what}에 두 명이 ${noun}을 달지 않게 확인해 주세요.</p>` : "";
   const low = !q.product ? `<p class="callout">관련도가 낮은 ${what}이에요. 우리 제품과 맞는지 먼저 확인해 주세요.</p>` : "";
 
+  const redo = q.redo && !done ? `<div class="callout redo-note"><b>전에 올린 답변이 지워진 질문이에요.</b>
+      질문을 열어 정말 없는지 먼저 봐 주세요. 똑같은 글은 또 지워질 수 있으니 새로 써 주세요.
+      ${q.old_answer ? `<details><summary>전에 올린 답변 보기</summary><p>${esc(q.old_answer)}</p></details>` : ""}</div>` : "";
+
   const thumb = yt && q.thumbnail
     ? `<a class="w-thumb" href="${esc(q.url)}" target="_blank" rel="noopener" data-open><img src="${esc(q.thumbnail)}" alt="">${q.duration ? `<span class="dur">${durationText(q.duration)}</span>` : ""}</a>` : "";
 
@@ -950,7 +974,7 @@ function workHtml(q) {
     <h2 class="w-title"><a class="title" href="${esc(q.url)}" target="_blank" rel="noopener" data-open title="누르면 새 창으로 열려요">${q.is_short ? '<span class="short-tag">숏츠</span>' : ""}${esc(title || "(제목 없음)")}<span class="ext">새 창 ↗</span></a></h2>
     ${facts.length ? `<div class="w-facts">${facts.map((f) => `<span>${f}</span>`).join("")}</div>` : ""}
     ${body ? `<p class="w-body">${emph(body, terms)}</p>` : ""}
-    <div class="w-hint">${hint}</div>${busy}${low}
+    <div class="w-hint">${hint}</div>${redo}${busy}${low}
     ${draftHtml(q, social, what, noun, done)}
     ${done ? doneHtml(q, noun) : stepsHtml(q, what, noun)}
     ${!social && state.view === "feed" && q.seen && !done ? '<p class="w-seen">내 목록에서 본 글로 표시됨 <button type="button" class="linkish" data-act="unseen" title="목록에서 다시 초록 점(안 본 글)으로 보여요">안 본 글로 되돌리기</button></p>' : ""}
@@ -1103,6 +1127,38 @@ function filteredResults(byProduct = true, byState = true) {
     && (!state.rBy || i.status_by === state.rBy));
 }
 
+// 지워진 지식iN 답변 → 새 질문에 다시 넣기 (질문 자체가 삭제된 글은 다시 답변할 수 없어 뺌)
+const canRedo = (i) => i.platform === "kin" && i.check?.state === "missing";
+
+function renderRedoBar() {
+  const n = filteredResults(true, false).filter(canRedo).length;
+  const bar = $("#redo-bar");
+  bar.hidden = !n && !meta.redo;
+  bar.innerHTML = (n ? `<div><span><b>지워진 지식iN 답변 ${num(n)}개</b>를 다시 답변할 수 있어요. 질문이 삭제된 글은 빠져요.</span>
+      <button type="button" class="btn small primary" data-redo-all>새 질문에 다시 넣기</button></div>` : "")
+    + (meta.redo ? `<div><span>다시 답변할 질문 <b>${num(meta.redo)}개</b>가 [지식iN 새 질문]에 있어요.</span>
+      <button type="button" class="btn small" data-redo-go>보러 가기</button></div>` : "");
+}
+
+async function redoAnswers(ids) {
+  const { ids: moved } = await api("/api/results/redo", { ids });
+  const again = async () => { await loadResults(); await loadMeta(); };
+  toast(moved.length ? `${num(moved.length)}개를 [지식iN 새 질문]에 다시 넣었어요` : "다시 넣을 수 있는 글이 없어요", moved.length ? async () => {
+    const { ids: back } = await api("/api/results/redo", { ids: moved, undo: true });
+    toast(back.length === moved.length ? "되돌렸어요" : `${num(back.length)}개를 되돌렸어요. 나머지는 그사이 누가 열어서 그대로 뒀어요`);
+    await again();
+  } : null);
+  await again();
+}
+
+function goRedo() {
+  state.redo = true;
+  state.product = state.category = "";
+  switchView("feed");
+  renderRedoToggle();
+  if (state.status !== "todo") $('#f-status [data-v="todo"]').click();
+}
+
 async function loadResults() {
   const data = await api("/api/results");
   if (state.view !== "results") return;
@@ -1140,6 +1196,7 @@ const noTextSaved = (i) => i.check ? i.check.state === "no_text" : (i.platform =
 function renderResultsTools() {
   if (!resultItems || !meta) return;
   renderChannels();
+  renderRedoBar();
   const base = filteredResults(true, false);
   const n = { problem: 0, visible: 0, unknown: 0, dropped: 0, low: 0 };
   base.forEach((i) => { n[resultBucket(i)]++; if (isDropped(i)) n.dropped++; if (isLowRank(i)) n.low++; });
@@ -1256,7 +1313,7 @@ function resultCardHtml(i) {
       </div>
       <div class="res-state"><b class="${cls}">${label}</b>${sub ? `<span class="sub">${sub}</span>` : ""}</div>
     </div>
-    ${noText || hasText ? `<div class="res-more"><button type="button" class="linkish" data-act="toggle-text">${noText ? "올린 내용 넣기 — 넣으면 더 정확히 찾아요" : "올린 내용 보기·고치기"}</button></div>` : ""}
+    ${noText || hasText || canRedo(i) ? `<div class="res-more">${canRedo(i) ? '<button type="button" class="linkish" data-act="redo">새 질문에 다시 넣기</button> · ' : ""}<button type="button" class="linkish" data-act="toggle-text">${noText ? "올린 내용 넣기 — 넣으면 더 정확히 찾아요" : "올린 내용 보기·고치기"}</button></div>` : ""}
     <div class="paste" hidden>
       <label>올린 내용을 붙여넣으면 이 내용으로 내 ${noun}을 찾아요
         <textarea spellcheck="false" placeholder="실제로 올린 ${noun}을 붙여넣으세요">${esc(i.draft || "")}</textarea>
@@ -1302,16 +1359,50 @@ function nextId(id, pred) {
   return order.find((x) => x !== id && pred(itemById(x)));
 }
 
+// 칸을 비운 채 [달았어요]를 누르면 올린 글을 물어본다 — [작업 결과]가 이 내용으로 내 글을 찾기 때문.
+// → 붙여넣은 글 / "" (그냥 완료) / null (닫음: 완료하지 않음)
+function askPosted(noun, brand) {
+  const dlg = $("#posted-dialog");
+  const box = $("#posted-text");
+  const save = dlg.querySelector('[data-posted="save"]');
+  $("#posted-title").textContent = `올린 ${noun}을 붙여넣어 주세요`;
+  $("#posted-why").textContent = `넣어 두면 ${noun}이 지워지거나 숨겨졌는지 매일 확인해 드려요.`;
+  $("#posted-skip-note").textContent = `그냥 완료하면 ${noun}에 '${brand || "제품 이름"}'${brand ? " 말" : ""}이 있을 때만 찾을 수 있어요.`;
+  box.value = "";
+  box.placeholder = `실제로 올린 ${noun}을 여기에 붙여넣으세요`;
+  save.disabled = true;
+  box.oninput = () => { save.disabled = !box.value.trim(); };
+  dlg.onclick = (ev) => {
+    const b = ev.target.closest("[data-posted]");
+    if (b) dlg.close(b.dataset.posted);
+  };
+  dlg.returnValue = "";  // Esc 로 닫으면 지난번 값이 남아 있으므로 비워 둔다
+  return new Promise((done) => {
+    dlg.onclose = () => done(dlg.returnValue === "save" ? box.value.trim() : dlg.returnValue === "skip" ? "" : null);
+    dlg.showModal();
+    box.focus();
+  });
+}
+
+// [작업 결과]가 자동으로 확인하는 채널만 (카페·쓰레드는 내용을 넣어도 확인할 수 없음)
+const isTracked = (card) => card.dataset.kind === "question" || card.dataset.id.startsWith("yt:");
+
+// 완료하지 않고 닫으면 false
 async function setStatus(card, status) {
   const id = card.dataset.id;
-  const q = itemById(id);
   const path = itemPath(card, "/status");
   const body = { status };
-  const ta = card.querySelector(".draft textarea");
-  if (ta && ta.value.trim()) {
+  let text = card.querySelector(".draft textarea")?.value || "";
+  if (status === "answered" && !text.trim() && isTracked(card)) {
+    const brand = (productById(itemById(id)?.product)?.name || "").split(" ")[0];
+    text = await askPosted(card.dataset.kind === "social" ? "댓글" : "답변", brand);
+    if (text === null) return false;
+  }
+  const q = itemById(id);
+  if (text.trim()) {
     // 초안 칸에서 고친 최종본을 함께 보냄 → 관리자 [답변 예시]의 후보로 쌓임
     clearTimeout(draftSaveTimers[id]);
-    body.draft = ta.value;
+    body.draft = text;
   }
   const prev = card.dataset.status === "opened" ? "opened" : "new";
   const nth = myToday() + 1;
@@ -1348,6 +1439,7 @@ async function setStatus(card, status) {
   else if (next) openWork(next, { show: true });
   else { selectedId = null; $("#work").innerHTML = ""; closeSheet(); }
   loadMeta();
+  return true;
 }
 
 function myToday() {
@@ -1496,6 +1588,11 @@ document.addEventListener("click", async (ev) => {
   if (!card) return;
   if (card.classList.contains("result")) {
     const act = ev.target.closest("[data-act]")?.dataset.act;
+    if (act === "redo") {
+      ev.target.disabled = true;
+      redoAnswers([card.dataset.id]).catch((e) => { ev.target.disabled = false; toast(e.message); });
+      return;
+    }
     if (act === "toggle-text") {
       const box = card.querySelector(".paste");
       box.hidden = !box.hidden;
@@ -1533,7 +1630,7 @@ document.addEventListener("click", async (ev) => {
     }
     else if (act === "answered" || act === "skipped" || act === "opened") {
       btn.disabled = true;
-      await setStatus(card, act);
+      if (await setStatus(card, act) === false) btn.disabled = false;
     } else if (act === "draft" || act === "regen") await draft(card, btn);
     else if (act === "copy" || act === "copy-open") {
       const text = card.querySelector(".draft textarea")?.value || "";
@@ -1642,6 +1739,14 @@ function bindToggle(sel, key) {
   bindFilter("#f-low", "low", true);
   bindFilter("#f-q", "q");
   bindToggle("#f-unseen", "unseen");
+  bindToggle("#f-redo", "redo");
+  $("#redo-bar").addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-redo-go]")) goRedo();
+    const all = ev.target.closest("[data-redo-all]");
+    if (!all) return;
+    all.disabled = true;
+    redoAnswers(filteredResults(true, false).filter(canRedo).map((i) => i.item_id)).catch((e) => { all.disabled = false; toast(e.message); });
+  });
   bindFilter("#x-unanswered", "expUnanswered", true);
   bindFilter("#x-mode", "expMode");
   bindSeg("#s-status");

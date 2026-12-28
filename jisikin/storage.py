@@ -23,6 +23,16 @@ _TITLE_LABEL_RE = re.compile(r"^(?:질문[\s\u00a0]+)+")
 STATUSES = ("new", "opened", "answered", "skipped")
 TODO_STATUSES = ("new", "opened")
 
+# 실적으로 세는 답변완료 기록(a): 같은 글을 여러 번 눌러도 마지막 한 번만.
+# 단, 지워져서 새 질문에 다시 넣은 글(redo)은 그 전에 한 답변도 그대로 센다 (직원이 한 일은 없어지지 않게).
+_COUNTED_SQL = """a.status = 'answered' AND (
+    (a.id = (SELECT MAX(id) FROM activity b WHERE b.doc_id = a.doc_id AND b.status = 'answered')
+     AND (EXISTS (SELECT 1 FROM questions q WHERE q.doc_id = a.doc_id AND q.status = 'answered')
+          OR EXISTS (SELECT 1 FROM social_posts s WHERE s.post_id = a.doc_id AND s.status = 'answered')))
+    OR (SELECT b.status FROM activity b WHERE b.doc_id = a.doc_id AND b.id > a.id ORDER BY b.id LIMIT 1) = 'redo')"""
+_REDO_SQL = "(redo_at IS NOT NULL AND status IN ('new','opened'))"  # 다시 답변할 질문
+_REDO_KEYS = ("draft", "draft_at", "draft_edited", "status_by", "status_changed_at", "in_feed", "answer_count")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS questions (
     doc_id            TEXT PRIMARY KEY,
@@ -51,7 +61,9 @@ CREATE TABLE IF NOT EXISTS questions (
     draft_calc        TEXT,                        -- AI 초안이 쓴 명연당 계산 요약 (JSON)
     views             INTEGER,
     in_feed           INTEGER NOT NULL DEFAULT 1,  -- 1: 새 질문 수집으로 찾음, 0: 상위노출 확인으로만 찾음
-    status_by         TEXT                         -- 상태를 마지막으로 바꾼 직원 아이디
+    status_by         TEXT,                        -- 상태를 마지막으로 바꾼 직원 아이디
+    redo_at           TEXT,                        -- 올린 답변이 지워져 새 질문에 다시 넣은 시각
+    redo_prev         TEXT                         -- 다시 넣기 전 값 (전에 올린 답변·되돌리기용, JSON)
 );
 CREATE INDEX IF NOT EXISTS idx_q_product ON questions(product, status);
 CREATE INDEX IF NOT EXISTS idx_q_first_seen ON questions(first_seen);
@@ -112,6 +124,7 @@ CREATE TABLE IF NOT EXISTS activity (
     at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_activity_at ON activity(at);
+CREATE INDEX IF NOT EXISTS idx_activity_doc ON activity(doc_id, id);
 
 -- 간단한 설정값 저장소 (메인 키워드 등)
 CREATE TABLE IF NOT EXISTS kv (
@@ -428,10 +441,11 @@ class Store:
         old_irrelevant = iso(now - timedelta(days=min(7, keep_days)))
         with self._conn() as c:
             n = c.execute(
-                "DELETE FROM questions WHERE status<>'answered' AND last_seen < ?", (old,)
+                # 다시 답변할 질문은 오래된 질문이어도 다시 넣은 날부터 센다
+                "DELETE FROM questions WHERE status<>'answered' AND MAX(last_seen, COALESCE(redo_at,'')) < ?", (old,)
             ).rowcount
             n += c.execute(
-                "DELETE FROM questions WHERE product IS NULL AND status='new' AND last_seen < ?", (old_irrelevant,)
+                "DELETE FROM questions WHERE product IS NULL AND status='new' AND redo_at IS NULL AND last_seen < ?", (old_irrelevant,)
             ).rowcount
             c.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY id DESC LIMIT 200)")
             c.execute("DELETE FROM exposure_checks WHERE checked_at < ?", (old,))
@@ -472,6 +486,54 @@ class Store:
                 c.execute("INSERT INTO activity (doc_id, username, status, at) VALUES (?,?,?,?)", (doc_id, by, status, now_s))
             return changed
 
+    # ------------------------------------------------------------ 지워진 답변 → 새 질문에 다시 넣기
+
+    def redo_questions(self, doc_ids: list[str], by: str = "", now: datetime | None = None) -> list[str]:
+        """마지막 확인에서 '안 보임'인 답변완료 질문을 할 일로 되돌린다. 질문 자체가 삭제된 글은 빼고, 실제로 되돌린 것만 반환.
+        전에 올린 답변은 따로 보관하고 초안 칸은 비운다 — 새로 올린 글과 다른 내용으로 확인하지 않게."""
+        now_s = iso(now or now_kst())
+        moved = []
+        with self._conn() as c:
+            for doc_id in dict.fromkeys(doc_ids):
+                q = c.execute("SELECT * FROM questions WHERE doc_id=? AND status='answered'", (doc_id,)).fetchone()
+                chk = c.execute("SELECT state, checked_at FROM answer_checks WHERE item_id=? ORDER BY id DESC LIMIT 1", (doc_id,)).fetchone()
+                if q is None or chk is None or chk["state"] != "missing" or chk["checked_at"] < (q["status_changed_at"] or ""):
+                    continue
+                prev = json.dumps({k: q[k] for k in _REDO_KEYS}, ensure_ascii=False)
+                c.execute(
+                    """UPDATE questions SET status='new', status_changed_at=?, status_by=NULL, redo_at=?, redo_prev=?,
+                       draft=NULL, draft_at=NULL, draft_edited=0, in_feed=1, answer_count=NULL WHERE doc_id=?""",
+                    (now_s, now_s, prev, doc_id),
+                )
+                c.execute("INSERT INTO activity (doc_id, username, status, at) VALUES (?,?,'redo',?)", (doc_id, by, now_s))
+                c.execute("DELETE FROM seen WHERE doc_id=?", (doc_id,))  # 모두에게 안 본 글로
+                moved.append(doc_id)
+        return moved
+
+    def undo_redo(self, doc_ids: list[str]) -> list[str]:
+        """방금 다시 넣은 질문을 답변완료로 되돌린다. 그사이 누가 열었거나 새로 쓰기 시작한 질문은 그대로 둔다."""
+        back = []
+        with self._conn() as c:
+            for doc_id in dict.fromkeys(doc_ids):
+                q = c.execute(
+                    "SELECT redo_prev FROM questions WHERE doc_id=? AND redo_at IS NOT NULL AND status='new' AND COALESCE(draft,'')=''",
+                    (doc_id,),
+                ).fetchone()
+                if q is None:
+                    continue
+                prev = json.loads(q["redo_prev"])
+                sets = ", ".join(f"{k}=?" for k in _REDO_KEYS)
+                c.execute(f"UPDATE questions SET status='answered', redo_at=NULL, redo_prev=NULL, {sets} WHERE doc_id=?",
+                          (*(prev[k] for k in _REDO_KEYS), doc_id))
+                c.execute("DELETE FROM activity WHERE id=(SELECT MAX(id) FROM activity WHERE doc_id=? AND status='redo')", (doc_id,))
+                back.append(doc_id)
+        return back
+
+    def redo_count(self) -> int:
+        """다시 답변할 질문 수."""
+        with self._conn() as c:
+            return c.execute(f"SELECT COUNT(*) FROM questions WHERE in_feed=1 AND {_REDO_SQL}").fetchone()[0]
+
     def answer_stats(self, now: datetime | None = None) -> dict[str, dict[str, int]]:
         """직원별 답변완료 수 (지식iN 답변 + 유튜브·쓰레드 댓글): {username: {today, week, total}} ('' = 로그인 없이 사용)"""
         now = now or now_kst()
@@ -479,14 +541,7 @@ class Store:
         week = iso((now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0))
         out: dict[str, dict[str, int]] = {}
         with self._conn() as c:
-            # 같은 글을 여러 번 답변완료로 눌러도 한 번만 센다 (마지막 기록 기준)
-            rows = c.execute(
-                """SELECT a.username, a.at FROM activity a
-                   WHERE a.status = 'answered'
-                     AND a.id = (SELECT MAX(id) FROM activity b WHERE b.doc_id = a.doc_id AND b.status = 'answered')
-                     AND (EXISTS (SELECT 1 FROM questions q WHERE q.doc_id = a.doc_id AND q.status = 'answered')
-                          OR EXISTS (SELECT 1 FROM social_posts s WHERE s.post_id = a.doc_id AND s.status = 'answered'))"""
-            ).fetchall()
+            rows = c.execute(f"SELECT a.username, a.at FROM activity a WHERE {_COUNTED_SQL}").fetchall()
         for r in rows:
             s = out.setdefault(r["username"], {"today": 0, "week": 0, "total": 0})
             s["total"] += 1
@@ -503,12 +558,11 @@ class Store:
         out: dict[str, dict[str, int]] = {}
         with self._conn() as c:
             rows = c.execute(
-                """SELECT a.username, CASE WHEN q.doc_id IS NOT NULL THEN 'kin' ELSE s.platform END AS channel
+                f"""SELECT a.username, CASE WHEN q.doc_id IS NOT NULL THEN 'kin' ELSE s.platform END AS channel
                    FROM activity a
-                   LEFT JOIN questions q ON q.doc_id = a.doc_id AND q.status = 'answered'
-                   LEFT JOIN social_posts s ON s.post_id = a.doc_id AND s.status = 'answered'
-                   WHERE a.status = 'answered' AND a.at >= ?
-                     AND a.id = (SELECT MAX(id) FROM activity b WHERE b.doc_id = a.doc_id AND b.status = 'answered')
+                   LEFT JOIN questions q ON q.doc_id = a.doc_id
+                   LEFT JOIN social_posts s ON s.post_id = a.doc_id
+                   WHERE a.at >= ? AND {_COUNTED_SQL}
                      AND (q.doc_id IS NOT NULL OR s.post_id IS NOT NULL)""",
                 (today,),
             ).fetchall()
@@ -930,8 +984,9 @@ class Store:
         now: datetime | None = None,
         seen_by: str | None = None,
         unseen: bool = False,
+        redo: bool = False,
     ) -> list[dict]:
-        """seen_by: 이 직원 기준으로 각 질문에 seen(본 글 여부)을 붙임. unseen: 안 본 글만."""
+        """seen_by: 이 직원 기준으로 각 질문에 seen(본 글 여부)을 붙임. unseen: 안 본 글만. redo: 다시 답변할 질문만."""
         now = now or now_kst()
         where, args = ["in_feed=1"], []
         if product:
@@ -947,7 +1002,9 @@ class Store:
         elif include_low:
             where.append("(product IS NOT NULL OR score > 0)")  # 점수 0 (완전 무관) 은 제외
         else:
-            where.append("product IS NOT NULL")
+            where.append(f"(product IS NOT NULL OR {_REDO_SQL})")
+        if redo:
+            where.append(_REDO_SQL)
         if category:
             where.append("categories LIKE ?")
             args.append("%" + json.dumps(category, ensure_ascii=False) + "%")
@@ -959,7 +1016,7 @@ class Store:
         if unanswered:
             where.append("(answer_count IS NULL OR answer_count=0)")
         if max_age_days and status == "todo":
-            where.append("(asked_at IS NULL OR asked_at >= ?)")
+            where.append("(asked_at IS NULL OR asked_at >= ? OR redo_at IS NOT NULL)")
             args.append(iso(now - timedelta(days=max_age_days)))
         if query:
             cond, cond_args = _text_search(query, ("title", "body", "snippet"))
@@ -974,7 +1031,7 @@ class Store:
                 args += [seen_by, seen_by]
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY CAST(doc_id AS INTEGER) DESC LIMIT 2000"
+        sql += f" ORDER BY {_REDO_SQL} DESC, CAST(doc_id AS INTEGER) DESC LIMIT 2000"
         with self._conn() as c:
             rows = [_row_to_dict(r) for r in c.execute(sql, sel_args + args).fetchall()]
         for r in rows:
@@ -997,7 +1054,7 @@ class Store:
         )
         args: list = []
         if max_age_days:
-            sql += " AND (asked_at IS NULL OR asked_at >= ?)"
+            sql += " AND (asked_at IS NULL OR asked_at >= ? OR redo_at IS NOT NULL)"
             args.append(iso(now - timedelta(days=max_age_days)))
         products: dict[str, dict] = {}
         total = {"total": 0, "new": 0}  # 전체 (한 질문이 여러 제품에 걸려도 한 번)
@@ -1463,7 +1520,8 @@ class Store:
                 """SELECT COUNT(*) FROM answer_checks a
                    JOIN (SELECT MAX(id) AS id FROM answer_checks GROUP BY item_id) m ON a.id = m.id
                    WHERE a.state IN ('missing', 'gone', 'comments_off')
-                   AND (a.item_id IN (SELECT doc_id FROM questions WHERE status='answered')
+                   AND (EXISTS (SELECT 1 FROM questions WHERE doc_id=a.item_id AND status='answered'
+                                AND a.checked_at >= COALESCE(status_changed_at,''))
                         OR a.item_id IN (SELECT post_id FROM social_posts WHERE status='answered'))"""
             ).fetchone()[0]
 
@@ -1564,6 +1622,9 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE questions ADD COLUMN draft_edited INTEGER NOT NULL DEFAULT 0")
     if "draft_calc" not in cols:
         c.execute("ALTER TABLE questions ADD COLUMN draft_calc TEXT")
+    for col in ("redo_at", "redo_prev"):
+        if col not in cols:
+            c.execute(f"ALTER TABLE questions ADD COLUMN {col} TEXT")
     ex_cols = {r[1] for r in c.execute("PRAGMA table_info(answer_examples)")}
     if ex_cols and "channel" not in ex_cols:
         c.execute("ALTER TABLE answer_examples ADD COLUMN channel TEXT NOT NULL DEFAULT 'kin'")
@@ -1640,6 +1701,8 @@ def priority(q: dict, now: datetime) -> float:
         # 작성일을 아직 모르면(상세 미수집) '하루 안'까지만 쳐준다
         # — 첫 수집 때 한꺼번에 들어온 옛 질문이 맨 위로 올라오지 않게
         level = min(2, _fresh_level(seen, now)) if seen else 0
+    if q.get("redo_at") and q.get("status") in TODO_STATUSES and level < 2:
+        return 2 * FRESH_WEIGHT - 20 + p / 10  # 다시 답변할 질문: 하루 안에 올라온 새 질문 바로 다음
     return level * FRESH_WEIGHT + p
 
 
