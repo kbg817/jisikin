@@ -1302,16 +1302,50 @@ function nextId(id, pred) {
   return order.find((x) => x !== id && pred(itemById(x)));
 }
 
+// 칸을 비운 채 [달았어요]를 누르면 올린 글을 물어본다 — [작업 결과]가 이 내용으로 내 글을 찾기 때문.
+// → 붙여넣은 글 / "" (그냥 완료) / null (닫음: 완료하지 않음)
+function askPosted(noun, brand) {
+  const dlg = $("#posted-dialog");
+  const box = $("#posted-text");
+  const save = dlg.querySelector('[data-posted="save"]');
+  $("#posted-title").textContent = `올린 ${noun}을 붙여넣어 주세요`;
+  $("#posted-why").textContent = `넣어 두면 ${noun}이 지워지거나 숨겨졌는지 매일 확인해 드려요.`;
+  $("#posted-skip-note").textContent = `그냥 완료하면 ${noun}에 '${brand || "제품 이름"}'${brand ? " 말" : ""}이 있을 때만 찾을 수 있어요.`;
+  box.value = "";
+  box.placeholder = `실제로 올린 ${noun}을 여기에 붙여넣으세요`;
+  save.disabled = true;
+  box.oninput = () => { save.disabled = !box.value.trim(); };
+  dlg.onclick = (ev) => {
+    const b = ev.target.closest("[data-posted]");
+    if (b) dlg.close(b.dataset.posted);
+  };
+  dlg.returnValue = "";  // Esc 로 닫으면 지난번 값이 남아 있으므로 비워 둔다
+  return new Promise((done) => {
+    dlg.onclose = () => done(dlg.returnValue === "save" ? box.value.trim() : dlg.returnValue === "skip" ? "" : null);
+    dlg.showModal();
+    box.focus();
+  });
+}
+
+// [작업 결과]가 자동으로 확인하는 채널만 (카페·쓰레드는 내용을 넣어도 확인할 수 없음)
+const isTracked = (card) => card.dataset.kind === "question" || card.dataset.id.startsWith("yt:");
+
+// 완료하지 않고 닫으면 false
 async function setStatus(card, status) {
   const id = card.dataset.id;
-  const q = itemById(id);
   const path = itemPath(card, "/status");
   const body = { status };
-  const ta = card.querySelector(".draft textarea");
-  if (ta && ta.value.trim()) {
+  let text = card.querySelector(".draft textarea")?.value || "";
+  if (status === "answered" && !text.trim() && isTracked(card)) {
+    const brand = (productById(itemById(id)?.product)?.name || "").split(" ")[0];
+    text = await askPosted(card.dataset.kind === "social" ? "댓글" : "답변", brand);
+    if (text === null) return false;
+  }
+  const q = itemById(id);
+  if (text.trim()) {
     // 초안 칸에서 고친 최종본을 함께 보냄 → 관리자 [답변 예시]의 후보로 쌓임
     clearTimeout(draftSaveTimers[id]);
-    body.draft = ta.value;
+    body.draft = text;
   }
   const prev = card.dataset.status === "opened" ? "opened" : "new";
   const nth = myToday() + 1;
@@ -1348,6 +1382,7 @@ async function setStatus(card, status) {
   else if (next) openWork(next, { show: true });
   else { selectedId = null; $("#work").innerHTML = ""; closeSheet(); }
   loadMeta();
+  return true;
 }
 
 function myToday() {
@@ -1533,7 +1568,7 @@ document.addEventListener("click", async (ev) => {
     }
     else if (act === "answered" || act === "skipped" || act === "opened") {
       btn.disabled = true;
-      await setStatus(card, act);
+      if (await setStatus(card, act) === false) btn.disabled = false;
     } else if (act === "draft" || act === "regen") await draft(card, btn);
     else if (act === "copy" || act === "copy-open") {
       const text = card.querySelector(".draft textarea")?.value || "";

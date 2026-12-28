@@ -97,6 +97,19 @@
   <section class="work" id="work" aria-label="작업 칸"></section>
 </div>
 
+<dialog class="th-dialog" id="posted-dialog" aria-labelledby="posted-title">
+  <form method="dialog" class="th-dlg" onsubmit="return false">
+    <div class="th-dlg-head"><h2 id="posted-title"></h2>
+      <button type="button" class="th-x" data-posted="" title="닫기 — 완료하지 않아요" aria-label="닫기">×</button></div>
+    <p class="hint" id="posted-why"></p>
+    <textarea id="posted-text" rows="6" spellcheck="false" aria-labelledby="posted-title"></textarea>
+    <div class="th-dlg-foot">
+      <button type="button" class="btn primary" data-posted="save" disabled>저장하고 완료</button>
+      <button type="button" class="btn" data-posted="skip">그냥 완료</button>
+    </div>
+    <p class="hint" id="posted-skip-note"></p>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"><span class="msg"></span><button type="button" class="undo" hidden>되돌리기</button></div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='app.js') }}"></script>{% endblock %}
