@@ -26,6 +26,7 @@
       </div>
       <label class="search"><span class="sr">질문 찾기</span><input type="search" id="f-q" autocomplete="off" placeholder="제목·본문에서 찾기"></label>
       <button type="button" class="btn toggle" id="f-unseen" aria-pressed="false" title="내가 아직 눌러 보지 않은 질문만 보기 (직원마다 따로)"><span class="unseen-dot" aria-hidden="true"></span>안 본 글만</button>
+      <button type="button" class="btn toggle" id="f-redo" aria-pressed="false" title="올린 답변이 지워져서 다시 답변할 질문만 보기" hidden></button>
       <details class="more">
         <summary class="btn">보기 설정</summary>
         <div class="more-pop">
@@ -89,6 +90,7 @@
     <span class="muted" id="results-count"></span>
   </div>
   <p class="rank-line" id="rank-line"></p>
+  <div class="callout redo-bar" id="redo-bar" hidden></div>
 </div>
 
 <div id="notice"></div>

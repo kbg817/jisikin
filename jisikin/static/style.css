@@ -383,6 +383,13 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .rank-line { margin: 0; font-size: 13px; color: var(--muted); }
 .rank-line:empty { display: none; }
 .rank-line .linkish { font-size: 13px; }
+.redo-bar[hidden] { display: none; }
+.redo-bar { display: flex; flex-direction: column; gap: 8px; }
+.redo-bar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.redo-txt { color: var(--bad); font-weight: 700; }
+.redo-note details { margin-top: 6px; }
+.redo-note summary { cursor: pointer; color: var(--muted); }
+.redo-note details p { margin: 6px 0 0; white-space: pre-wrap; }
 .res-rows { background: var(--panel); border-radius: 14px; overflow: hidden; }
 .card.result { padding: 14px 18px; border-bottom: 1px solid var(--divider); }
 .card.result:last-child { border-bottom: 0; }

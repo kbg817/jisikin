@@ -587,6 +587,10 @@ def check_answers(
                 stop[item["platform"]] = True  # 할당량 소진·차단 등 — 남은 글은 다음 확인 때
 
         def record(item: dict, res: dict) -> None:
+            if item["platform"] == "kin":
+                cur = store.get(item["item_id"])
+                if not cur or cur["status"] != "answered" or cur["status_changed_at"] != item["status_changed_at"]:
+                    return  # 확인하는 사이 새 질문에 다시 넣었거나 새로 답변함 — 옛 답변의 결과를 남기지 않는다
             found = res.pop("found", "")
             if found:  # 다음부터는 이 내용으로 확인 (지워지면 '안 보임')
                 save = store.save_draft_edit if item["platform"] == "kin" else store.save_social_draft_edit
